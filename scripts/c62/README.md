@@ -138,7 +138,7 @@ own does the same, without the side key.
 | **6** | Transmit power |
 | **7** / **8** | Brightness down / up |
 | **9** | Lock or unlock the keypad |
-| **0** | FM: the spectrum view (section 10). Other modes: send the TETRA log kept by the radio over the cable (see 5, Receive log) |
+| **0** | FM: the Band scope (section 10). Other modes: send the TETRA log kept by the radio over the cable (see 5, Receive log) |
 
 In T mode, on the main screen:
 
@@ -981,6 +981,9 @@ python3 Super62/scripts/c62_remote.py -p /dev/ttyUSB0 --watch 1000
 | `afc [0\|1]` | Read / set the TETRA frequency correction (the menu setting, saved like it); the reply also gives the stored correction |
 | `fo [hz]` | Read / set a fine RX tuning offset, added to the channel frequency |
 | `rr <reg>` / `rw <reg> <value>` | Read / write a BK4819 register (the driver may overwrite it at the next mode or frequency change) |
+| `sp` | Band scope: the last sweep (count, centre, step, min / median / max dBm, then the 80 points) |
+| `ss` | Band scope state: running, listening, sweep position, why it is held, squelch and RSSI |
+| `sk` / `sk <name> <value>` | Band scope sweep knobs: `settle` (us), `gain` (-1 = AGC), `r43`, `lna`, `nor30`; not saved |
 
 In every mode the status starts with the uptime `t` (ms), mode `m`,
 frequency `f`, `rssi`, `sv`, the number of settings saves since boot,
@@ -1346,25 +1349,49 @@ The radio's audio reaches the speaker through the same path as the
 channel's, with the transceiver's own audio off. If the first test gives
 silence, that path is the first thing to look at (FIRST_FLASH.md).
 
-### Spectrum view
+### Band scope
 
-Side key + **0** in FM shows the signal strength across a band, as the
-UV-K5 spectrum mod does: 80 bars, several sweeps a second,
-starting 1 MHz wide around the frequency in use. Bars above the squelch
-level are green, the strongest is white, and the dotted line marks the
-middle.
+**Menu** > **Band scope** (or side key + **0** in FM, around the frequency
+in use) shows the signal strength across a band, as the UV-K5 spectrum
+mods do: 80 bars with a waterfall of the last 60 sweeps under them. The
+view stays put; a yellow cursor line marks where the radio listens.
+
+The menu sets the view first (**Up** / **Down** to choose, **green** to
+change, **green** or **red** when done):
+
+| Row | Sets |
+|---|---|
+| Center | The middle of the view, typed like a VFO frequency |
+| Bandwidth | The width: 200 kHz, 400 kHz, 500 kHz, 1, 2, 4, 8 or 20 MHz (2.5 to 250 kHz between bars) |
+| Step | How far **Up** / **Down** move the cursor: one of the VFO steps, 1 to 100 kHz |
+| Start | Open the scope. FM mode only (the row says `FM only` otherwise) |
+
+In the scope:
 
 | Key | Does |
 |---|---|
-| **Up** / **Down** | Move a quarter of the width up or down |
-| **\*** / **#** | Zoom in / out: 200 kHz to 20 MHz wide (2.5 to 250 kHz between bars) |
-| **Green** | Tune the VFO to the strongest signal, shown at the bottom |
-| **Red** | Back |
+| **Up** / **Down** | Move the cursor by Step; the radio listens there. Past an edge the view moves half its width |
+| **\*** / **#** | Zoom in / out (the Bandwidth row) |
+| **Green** | Tune the VFO to the cursor |
+| **Red** | Back to the menu (or the main screen, from side key + **0**); the radio returns to the frequency it was on |
 
-Nothing is heard while it is open: the receiver is busy sweeping. Each
-bar is the signal on one frequency, read with a 12.5 kHz filter, so at
-wide zooms a narrow signal between two bars can be missed. The screen
-stays on while the view is open.
+The top line gives the cursor frequency and the signal there; a green
+`RX` in the middle means something is heard at the cursor. One receiver
+does both, so the sweep pauses while the squelch is open at the cursor,
+and listens for 300 ms after each sweep: audio comes in short gaps, and
+the bars stop while a signal is heard. A full sweep of 80 bars takes
+about 1.7 s (each point waits 20 ms for the signal reading to settle).
+
+The C62's noise floor reads -101 to -104 dBm, under squelch levels 0 to 6:
+while the scope is open, those count as closed (the scope sweeps and
+stays silent). Squelch 7 (-97 dBm) or more listens at the cursor.
+
+Each bar is read with a filter set to the spacing between bars, so at wide
+zooms a narrow signal between two bars can be missed. Holding **Up** /
+**Down** does not repeat. The screen stays on while the scope is open.
+
+Test builds (section 8) have `sp`, `ss` and `sk` to read the sweep and
+tune it live.
 
 Transmitting needs a licence for the band and frequency you use.
 

@@ -272,8 +272,12 @@ Same firmware, no new build. FM, on a local repeater or simplex channel:
 - [ ] If you are licensed for it: DTMF, hold PTT and press **1** **2** **3**
       next to a second radio (or a DTMF decoder app): the tones are heard
       and decoded, `DTMF 123` on the screen
-- [ ] Spectrum: side key + **0** in FM, key a second radio within the
-      view: a bar rises at its frequency; **green** tunes the VFO to it
+- [ ] Band scope: **Menu** > **Band scope**, Center on a frequency a second
+      radio can key, **Start**: the bars and waterfall draw (floor about
+      -101 to -104 dBm). Key the second radio: a bar and a waterfall trace
+      rise at its frequency. **Up** / **Down** move the cursor onto it;
+      with squelch 7 or more it is heard (`RX` in green); **green** tunes
+      the VFO to it. Side key + **0** in FM opens the same view
 
 DMR, on the output frequency of a local DMR repeater:
 
