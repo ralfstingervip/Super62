@@ -1,5 +1,5 @@
 {
-  "version": "Ultra 62 v2.0.0",
+  "version": "Ultra 62 v2.0.1",
   "updated": "2026-12-11",
   "burner": {
     "file": "burner_venus.bin",
@@ -21,8 +21,8 @@
       "description": "FM, Band Scope, APRS RX/TX & Beacons, D-STAR RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, NXDN48 Voice/TX, TETRA, M17, Dual-Watch, Range Scan, and On-Radio Channel Editor.",
       "file": "ultra62-full.bin",
       "address": 0,
-      "size": 927920,
-      "md5": "f7dc17477362acd880d63b5b4e63841d"
+      "size": 932152,
+      "md5": "44334d0cf0d01c81ba1871eee2c1418e"
     },
     {
       "id": "novoice",
@@ -32,8 +32,8 @@
       "description": "FM, Band Scope, APRS RX/TX & Beacons, M17, TETRA, Dual-Watch, Range Scan, On-Radio Channel Editor, plus D-STAR, P25, YSF, DMR, and NXDN metadata without vocoder audio.",
       "file": "ultra62-novoice.bin",
       "address": 0,
-      "size": 613168,
-      "md5": "62a5dd7e6cfdc2b2a41666b9e8d94d4b"
+      "size": 616116,
+      "md5": "0a2477a543d02d00ab4ce00a3cf6da29"
     }
   ]
 }
