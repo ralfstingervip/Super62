@@ -100,6 +100,17 @@ typedef struct {
 bool ax25_decode(const uint8_t *frame, size_t len, ax25_frame_t *out);
 
 /**
+ * Encode an AX.25 UI frame (PID 0xF0, no flags, no FCS).
+ * dst and src must be non-empty; digi may be NULL or empty for direct TX.
+ * Returns the encoded frame length in bytes, or 0 on error.
+ */
+size_t ax25_encodeUi(const char *dst, uint8_t dstSsid,
+                     const char *src, uint8_t srcSsid,
+                     const char *digi, uint8_t digiSsid,
+                     const char *info,
+                     uint8_t *out, size_t outCap);
+
+/**
  * TNC2 text, "VK5URD-1>APZ001,WIDE1-1:>C62 APRS test", always 0-terminated.
  * Non-printable info bytes are written as '.'. Returns the string length.
  */

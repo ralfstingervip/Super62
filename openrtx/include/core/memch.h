@@ -16,11 +16,11 @@ extern "C" {
 #endif
 
 /*
- * FM memory channels saved on the radio (CONFIG_MEMCH), as on the Quansheng
+ * Memory channels saved on the radio (CONFIG_MEMCH), as on the Quansheng
  * UV-K5: numbered slots that the radio fills, renames and clears itself,
  * kept in flash. Memory mode shows them after the channels of the flashed
- * channel list, which stays read only. FM only: the frequency, transmit
- * frequency, width, power, tones and a name.
+ * channel list, which stays read only. Supports FM, DMR, M17, TETRA, NXDN,
+ * P25, YSF and D-STAR channels.
  *
  * Slots are numbered from 0 here, from 1 (M1) on the screen.
  */
@@ -41,19 +41,20 @@ bool memch_used(uint16_t slot);
  * Read a saved channel.
  *
  * @param slot: slot number.
- * @param ch: the channel, an FM channel.
+ * @param ch: output channel data.
  * @return false if the slot is empty.
  */
 bool memch_read(uint16_t slot, channel_t *ch);
 
 /**
- * Save an FM channel to a slot, replacing what was there. A channel without
+ * Save a channel to a slot, replacing what was there. A channel without
  * a name is named after its frequency. Writes the flash: takes a fraction
  * of a second.
  *
  * @param slot: slot number.
  * @param ch: the channel.
- * @return 0 on success, a negative value if not FM or the write failed.
+ * @return 0 on success, a negative value if the mode is unsupported or the
+ * write failed.
  */
 int memch_save(uint16_t slot, const channel_t *ch);
 

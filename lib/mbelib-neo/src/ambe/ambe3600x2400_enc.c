@@ -107,9 +107,19 @@
 /* Caller-owned encoder state: one context per stream. The analysis tables
  * are computed once at allocation and kept across resets. */
 struct mbe_ambe2400_encoder {
+#ifdef MBE_OPENRTX
+    struct mbe_encoder_frontend* fe;
+#else
     struct mbe_encoder_frontend fe;
+#endif
     struct mbe_tone_tracker tones;
 };
+
+#ifdef MBE_OPENRTX
+#define AMBE2400_FE(enc) ((enc)->fe)
+#else
+#define AMBE2400_FE(enc) (&(enc)->fe)
+#endif
 
 static const struct ambe_enc_tables ambe2400_enc_tables = {
     .dg = AmbePlusDg,
@@ -137,7 +147,7 @@ mbe_ambe2400EncoderReset(mbe_ambe2400_encoder* enc) {
     if (enc == NULL) {
         return;
     }
-    mbe_encoder_frontend_reset(&enc->fe);
+    mbe_encoder_frontend_reset(AMBE2400_FE(enc));
     mbe_tone_tracker_reset(&enc->tones);
 }
 
@@ -147,18 +157,28 @@ mbe_ambe2400EncoderAlloc(void) {
     if (enc == NULL) {
         return NULL;
     }
+#ifdef MBE_OPENRTX
+    enc->fe = mbe_openrtx_shared_frontend();
+    if (enc->fe == NULL) {
+        free(enc);
+        return NULL;
+    }
+#else
     if (mbe_encoder_frontend_open(&enc->fe) != 0) {
         free(enc);
         return NULL;
     }
-    mbe_tone_tracker_reset(&enc->tones);
+#endif
+    mbe_ambe2400EncoderReset(enc);
     return enc;
 }
 
 void
 mbe_ambe2400EncoderFree(mbe_ambe2400_encoder* enc) {
     if (enc != NULL) {
+#ifndef MBE_OPENRTX
         mbe_encoder_frontend_close(&enc->fe);
+#endif
         free(enc);
     }
 }
@@ -477,8 +497,8 @@ ambe2400_encode_voice(mbe_ambe2400_encoder* enc, struct mbe_analysis_result* res
     mbe_ambe2400_resolve_history(&prediction_prev);
     q.cache = mbe_ambe2400_get_dct_cache();
     ambe2400_enc_quantize_pitch(&q, res->f0);
-    ambe2400_enc_voicing(&q, &enc->fe.analysis, res, columns);
-    ambe2400_enc_unvoiced_grid(&enc->fe, &q, res);
+    ambe2400_enc_voicing(&q, &AMBE2400_FE(enc)->analysis, res, columns);
+    ambe2400_enc_unvoiced_grid(AMBE2400_FE(enc), &q, res);
     ambe2400_enc_magnitudes(&q, res);
     mbe_ambe2400_enc_quantize_gain(&q, &prediction_prev);
     ambe_enc_prediction(&q, &ambe2400_enc_tables, &prediction_prev);
@@ -494,7 +514,7 @@ ambe2400_encode_voice(mbe_ambe2400_encoder* enc, struct mbe_analysis_result* res
     if (!mbe_encoder_model_valid(cur_mp)) {
         return MBE_STATUS_INVALID_ARGUMENT;
     }
-    mbe_analysis_commit(&enc->fe.analysis, columns);
+    mbe_analysis_commit(&AMBE2400_FE(enc)->analysis, columns);
     return 0;
 }
 
@@ -553,8 +573,8 @@ ambe2400_enc_pack_tone(int index, int volume, char ambe_d[49]) {
 static int
 ambe2400_encode_tone(mbe_ambe2400_encoder* enc, char ambe_d[49]) {
     struct mbe_tone_detection tone;
-    int status = mbe_tone_track(&enc->tones, enc->fe.fft,
-                                mbe_analysis_span(&enc->fe.analysis, MBE_TONE_SPAN, MBE_TONE_OFFSET), &tone);
+    int status = mbe_tone_track(&enc->tones, AMBE2400_FE(enc)->fft,
+                                mbe_analysis_span(&AMBE2400_FE(enc)->analysis, MBE_TONE_SPAN, MBE_TONE_OFFSET), &tone);
     if (status <= 0) {
         return status;
     }
@@ -570,7 +590,7 @@ static int
 ambe2400_encode(mbe_ambe2400_encoder* enc, const float* samples, char ambe_d[49], mbe_parms* cur_mp,
                 const mbe_parms* prev_mp) {
     struct mbe_analysis_result res;
-    int status = mbe_encoder_frontend_analyze(&enc->fe, samples, &res);
+    int status = mbe_encoder_frontend_analyze(AMBE2400_FE(enc), samples, &res);
     if (status < 0) {
         return status;
     }
@@ -595,12 +615,12 @@ mbe_encodeAmbe2400Parms(mbe_ambe2400_encoder* enc, const float* samples, char am
         return MBE_STATUS_INVALID_ARGUMENT;
     }
     /* A frame that fails (a history whose model would overflow) leaves no trace. */
-    const struct mbe_analysis_state saved = enc->fe.analysis;
+    const struct mbe_analysis_state saved = AMBE2400_FE(enc)->analysis;
     const struct mbe_tone_tracker saved_tones = enc->tones;
     mbe_parms out = *cur_mp;
     int status = ambe2400_encode(enc, samples, ambe_d, &out, prev_mp);
     if (status < 0) {
-        enc->fe.analysis = saved;
+        AMBE2400_FE(enc)->analysis = saved;
         enc->tones = saved_tones;
         return status;
     }

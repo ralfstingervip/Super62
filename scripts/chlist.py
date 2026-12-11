@@ -30,7 +30,8 @@ openrtx/include/protocols/TETRA/TetraIds.h:
     P25_SITE("Name", cc1_hz, cc2_hz, ...)          # P25 trunked site CCs
     P25_TG(tgid, "Alias" [, P25_ALLOW | P25_BLOCK | P25_SAVE | P25_PRIORITY(n)])
     P25_RID(rid, "Name")                           # P25 radio ID alias
-    YSF_CHANNEL("Name", frequency_hz [, dg_id])    # YSF receive only (0..99)
+    YSF_CHANNEL("Name", frequency_hz [, dg_id])    # YSF (0..99 DG-ID)
+    DSTAR_CHANNEL("Name", frequency_hz [, TX | RX_ONLY]) # D-STAR DV
 
 with C comments. CPS_CHANNEL channels are receive only, 25 kHz, without
 tones. FM_CHANNEL is an FM channel with all its settings: tx_hz the
@@ -68,7 +69,7 @@ HEADER_SIZE = 32
 MAX_FILTERS = 30
 OPMODES = {"OPMODE_FM": 1, "OPMODE_DMR": 2, "OPMODE_M17": 3,
            "OPMODE_TETRA": 4, "OPMODE_NXDN": 5, "OPMODE_P25": 7,
-           "OPMODE_YSF": 8}
+           "OPMODE_YSF": 8, "OPMODE_DSTAR": 9}
 MODE_NAMES = {v: k[7:] for k, v in OPMODES.items()}
 BW_12_5 = 0
 BW_25 = 1
@@ -102,7 +103,7 @@ TF_EVERY = 0x7FFFFFFE
 MACROS = ("CPS_CHANNEL", "FM_CHANNEL", "TETRA_FILTER", "TETRA_ID",
           "TETRA_LA", "TETRA_ID_RANGE", "DMR_ID", "DMR_CHANNEL",
           "NXDN_CHANNEL", "NXDN_ID", "P25_CHANNEL", "P25_SITE",
-          "P25_TG", "P25_RID", "YSF_CHANNEL")
+          "P25_TG", "P25_RID", "YSF_CHANNEL", "DSTAR_CHANNEL")
 # NXDN names sit with the DMR ones, marked in the ID's top byte
 NXDN_NAME_FLAG = 1 << 24
 # DMR contacts: an extension after the image (core/chlist.h)
@@ -406,6 +407,24 @@ def parse(text):
                              rx_dgid, 0, 0, 0))
             continue
 
+        if name == "DSTAR_CHANNEL":
+            if len(args) not in (2, 3):
+                raise ListError(f"line {line}: DSTAR_CHANNEL takes 2 or 3 "
+                                "arguments")
+            freq = number(args[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {args[1]}")
+            dflags = 0
+            if len(args) == 3:
+                tw = args[2].strip()
+                if tw not in ("TX", "RX_ONLY"):
+                    raise ListError(f"line {line}: {tw!r}: TX or RX_ONLY")
+                dflags = RX_ONLY if tw == "RX_ONLY" else 0
+            channels.append((freq, freq, string(args[0], line),
+                             OPMODES["OPMODE_DSTAR"], BW_12_5, dflags,
+                             0, 0, 0, 0))
+            continue
+
         want = {"CPS_CHANNEL": 3, "FM_CHANNEL": 6, "TETRA_FILTER": 2,
                 "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5,
                 "DMR_ID": 2, "DMR_CHANNEL": 3, "NXDN_CHANNEL": 2,
@@ -646,7 +665,8 @@ def show(data):
                 extra += " RX only"
             elif tx != rx:
                 extra += f" TX {tx / 1e6:.5f}"
-        elif mode in (OPMODES["OPMODE_DMR"], OPMODES["OPMODE_NXDN"]):
+        elif mode in (OPMODES["OPMODE_DMR"], OPMODES["OPMODE_NXDN"],
+                      OPMODES["OPMODE_DSTAR"]):
             extra = " RX only" if flags & RX_ONLY else " TX"
         elif mode == OPMODES["OPMODE_P25"]:
             rx_nac = rxt | (txt << 8)

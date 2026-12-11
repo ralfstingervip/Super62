@@ -38,6 +38,14 @@ bool dmrTxVoice_start(void);
 bool dmrTxVoice_startImbe(void);
 
 /**
+ * Start AMBE 3600x2400 encoding (D-STAR DV): microphone on, encoding thread
+ * started in AMBE 2400 mode.
+ *
+ * @return true if started.
+ */
+bool dmrTxVoice_startDstar(void);
+
+/**
  * Stop: the encoding thread ended, the microphone off.
  */
 void dmrTxVoice_stop(void);
@@ -83,6 +91,15 @@ bool dmrTxVoice_frames49(char bits[5][49]);
  * @return false if nine frames are not ready yet (frames left untouched).
  */
 bool dmrTxVoice_framesImbe(uint8_t frames[9][18]);
+
+/**
+ * The speech of the next D-STAR DV frame: one AMBE 3600x2400 frame
+ * FEC-coded and packed into 9 bytes (72 bits) via mbe_encodeDStarDVData().
+ *
+ * @param bytes: 9 bytes, for dstarTx_voiceFrame().
+ * @return false if a frame is not ready yet (bytes left untouched).
+ */
+bool dmrTxVoice_framesDstar(uint8_t bytes[9]);
 
 /**
  * End the speech: what the microphone has given so far is encoded, then

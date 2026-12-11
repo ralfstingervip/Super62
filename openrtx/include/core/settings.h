@@ -167,6 +167,23 @@ typedef struct
     /* YSF transmission, in every build; zero means the default */
     uint8_t  ysfTxDgId;            /* TX DG-ID 0..99 (default 00) */
     char     ysfRadioId[6];        /* 5-char YSF Radio ID + NUL, "" = "00001" */
+    /* APRS on-radio beacon, in every build; zero means the default */
+    uint8_t  aprsSsid;             /* 0..15 (0 = SSID 7 default) */
+    uint8_t  aprsBeaconMsg;        /* 0..5 canned beacon message index */
+    uint8_t  aprsBeaconInt;        /* 0=Off, 1=1m, 2=5m, 3=10m, 4=15m */
+    int32_t  aprsLatE4;            /* Latitude * 10000 (0 = status only) */
+    int32_t  aprsLonE4;            /* Longitude * 10000 */
+    /* Dual-Watch / Priority Channel, in every build */
+    uint32_t dwFreq;               /* Priority watch frequency Hz (0 = off) */
+    uint8_t  dwEnabled;            /* 0 = off, 1 = on */
+    /* Custom Range Scanner, in every build */
+    uint32_t scanRangeLo;          /* Range scan lower Hz (0 = 144 MHz) */
+    uint32_t scanRangeHi;          /* Range scan upper Hz (0 = 148 MHz) */
+    uint8_t  scanRangeStep;        /* Index into freq_steps[] */
+    /* D-STAR transmission, in every build; empty = defaults */
+    char     dstarTxUr[9];         /* 8-char UR callsign + NUL (""="CQCQCQ  ") */
+    char     dstarTxRpt1[9];       /* 8-char RPT1 + NUL (""=direct) */
+    char     dstarTxRpt2[9];       /* 8-char RPT2 + NUL (""=direct) */
 }
 __attribute__((packed)) settings_t;
 
@@ -274,6 +291,19 @@ static const settings_t default_settings =
     0,                            // P25 TX radio ID default
     0,                            // YSF TX DG-ID 00
     "",                           // YSF Radio ID default ("00001")
+    7,                            // APRS SSID 7
+    0,                            // APRS beacon message 0
+    0,                            // APRS auto-beacon off
+    0,                            // APRS latitude (0 = status only)
+    0,                            // APRS longitude
+    0,                            // Dual-Watch frequency (0 = off)
+    0,                            // Dual-Watch off
+    144000000,                    // Range scan lower 144.000 MHz
+    148000000,                    // Range scan upper 148.000 MHz
+    4,                            // Range scan step 12.5 kHz
+    "CQCQCQ",                     // D-STAR UR callsign
+    "",                           // D-STAR RPT1 (direct)
+    "",                           // D-STAR RPT2 (direct)
 };
 
 #endif /* SETTINGS_H */

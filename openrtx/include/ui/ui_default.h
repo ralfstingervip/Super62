@@ -87,7 +87,15 @@ enum uiScreen
     SETTINGS_P25,
     P25_RECENT,
     SETTINGS_YSF,
-    YSF_RECENT
+    YSF_RECENT,
+    SETTINGS_DSTAR,
+    DSTAR_RECENT,
+    DW_MENU,
+    RANGE_SCAN_MENU,
+    RANGE_SCAN,
+    CHEDIT_LIST,
+    CHEDIT_ACTION,
+    CHEDIT_FORM
 };
 
 /* The call history (0 on the main screens): the calls saved on the radio,
@@ -134,6 +142,13 @@ enum menuItems
 #ifdef CONFIG_APRS
     M_APRS,
 #endif
+    M_DUALWATCH,
+#ifdef CONFIG_SCAN
+    M_RANGE_SCAN,
+#endif
+#ifdef CONFIG_MEMCH
+    M_CHEDIT,
+#endif
 #ifdef CONFIG_TETRA
     M_MESSAGES,
     M_ACTIVITY,
@@ -177,6 +192,9 @@ enum settingsItems
 #endif
 #ifdef CONFIG_YSF
     S_YSF,
+#endif
+#ifdef CONFIG_DSTAR
+    S_DSTAR,
 #endif
     S_ACCESSIBILITY,
     S_RESET2DEFAULTS,
@@ -361,6 +379,52 @@ enum settingsYsfItems
 };
 #endif
 
+#ifdef CONFIG_DSTAR
+enum settingsDstarItems
+{
+#ifdef CONFIG_DSTAR_TX
+    S_DSTAR_UR = 0,
+    S_DSTAR_RPT1,
+    S_DSTAR_RPT2,
+    S_DSTAR_POWER,
+#else
+    S_DSTAR_MODE = 0,
+#endif
+};
+#endif
+
+#ifdef CONFIG_MEMCH
+/* On-radio Channel Editor actions (Menu > Channel edit) */
+enum cheditActions
+{
+    CHEDIT_ACT_EDIT = 0,
+    CHEDIT_ACT_SAVE_VFO,
+    CHEDIT_ACT_GOTO,
+    CHEDIT_ACT_DELETE,
+    CHEDIT_ACT_NUM
+};
+
+/* Logical field IDs in CHEDIT_FORM (dynamic rows by channel mode) */
+enum cheditField
+{
+    CHEDIT_F_NAME = 0,
+    CHEDIT_F_MODE,
+    CHEDIT_F_RX_FREQ,
+    CHEDIT_F_TX_FREQ,
+    CHEDIT_F_WIDTH,
+    CHEDIT_F_POWER,
+    CHEDIT_F_RX_ONLY,
+    CHEDIT_F_FM_RX_TONE,
+    CHEDIT_F_FM_TX_TONE,
+    CHEDIT_F_DMR_CC,
+    CHEDIT_F_DMR_SLOT,
+    CHEDIT_F_P25_NAC,
+    CHEDIT_F_YSF_DGID,
+    CHEDIT_F_M17_CAN,
+    CHEDIT_F_SAVE
+};
+#endif
+
 /**
  * Struct containing a set of positions and sizes that get
  * calculated for the selected display size.
@@ -464,6 +528,14 @@ typedef struct ui_state_t
     bool mem_naming;
     bool mem_delete_armed;
     const char *mem_status;
+    // Menu > Channel edit: full on-radio channel editor state
+    uint8_t chedit_slot;
+    uint8_t chedit_action;
+    uint8_t chedit_row;
+    bool chedit_delete_armed;
+    bool chedit_naming;
+    char chedit_status[24];
+    long long chedit_status_tick;
 #endif
     // Tone picker: TX or RX tone, the kind selected (TP_KIND_...), whether
     // its list is open, the choice selected in it (_ui_tonePick...()),
@@ -516,6 +588,14 @@ typedef struct ui_state_t
     bool scan_switched;    // The last hop changed the mode: longer settle
     int16_t scan_from_index; // Where it started: memory channel, or ...
     channel_t scan_from;     // ... the VFO channel
+    // Custom Range Scanner (Menu > Range scan)
+    bool rscan_busy;
+    long long rscan_tick;
+    channel_t rscan_saved;
+    uint8_t rscan_saved_scr;
+    uint16_t rscan_tone;
+    uint16_t rscan_cand_tone;
+    uint8_t rscan_cand_hits;
 #endif
 #ifdef CONFIG_BCAST_FM
     // Broadcast FM screen: digits of a frequency being typed, a number or
@@ -542,7 +622,17 @@ typedef struct ui_state_t
     // APRS detail: the station shown, and how many lines it is scrolled
     char aprs_call[10];
     uint8_t aprs_scroll;
+    // APRS on-radio beacon toast and auto-beacon timer
+    const char *aprs_toast;
+    long long aprs_toast_tick;
+    long long aprs_bcn_tick;
 #endif
+    // Dual-Watch / Priority Channel (Menu > Dual watch)
+    bool dw_active;
+    bool dw_holding;
+    freq_t dw_saved_rx;
+    freq_t dw_saved_tx;
+    long long dw_tick;
 #if defined(CONFIG_UI_NO_KEYBOARD)
     uint8_t macro_menu_selected;
 #endif // UI_NO_KEYBOARD
@@ -690,6 +780,16 @@ extern const uint8_t settings_p25_num;
 extern const char *settings_ysf_items[];
 extern const uint8_t settings_ysf_num;
 #endif
+#ifdef CONFIG_DSTAR
+extern const char *settings_dstar_items[];
+extern const uint8_t settings_dstar_num;
+#endif
+#ifdef CONFIG_MEMCH
+extern channel_t ui_chedit_ch;
+uint8_t _ui_cheditFormCount(void);
+uint8_t _ui_cheditFormField(uint8_t row);
+#endif
+void _ui_freqTyped(char *buf, const ui_state_t *ui);
 extern const char *backup_restore_items[];
 
 /**

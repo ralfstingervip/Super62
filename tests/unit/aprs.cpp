@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string>
 #include <vector>
 #include "core/aprs.h"
 #include "protocols/APRS/Aprs.h"
@@ -284,6 +285,65 @@ static void parseTests()
     CHECK(ax25_decode(badMice.data(), badMice.size(), &fr));
     aprs_parseFrame(&fr, &in);
     CHECK(in.type == APRS_MICE && !in.hasPos);
+
+    /* ax25_encodeUi: status frame with digipeater, lowercase callsigns */
+    uint8_t enc[AX25_MAX_FRAME];
+    size_t encLen = ax25_encodeUi("apu062", 0, "vk5urd", 7, "wide1", 1,
+                                  ">Ultra 62 handheld", enc, sizeof(enc));
+    CHECK(encLen == 21U + 2U + strlen(">Ultra 62 handheld"));
+    CHECK((enc[6] & 0x81U) == 0x80U);  /* dst: cmd=1, last=0 */
+    CHECK((enc[13] & 0x81U) == 0x00U); /* src: cmd=0, last=0 */
+    CHECK((enc[20] & 0x81U) == 0x01U); /* digi: cmd=0, last=1 */
+    CHECK(enc[21] == 0x03U && enc[22] == 0xF0U);
+    CHECK(ax25_decode(enc, encLen, &fr));
+    ax25_toTnc2(&fr, tnc2, sizeof(tnc2));
+    CHECK(strcmp(tnc2, "VK5URD-7>APU062,WIDE1-1:>Ultra 62 handheld") == 0);
+    aprs_parse(fr.info, fr.infoLen, &in);
+    CHECK(in.type == APRS_STATUS && !in.hasPos
+          && strcmp(in.text, "Ultra 62 handheld") == 0);
+
+    /* ax25_encodeUi: position frame without digipeater (NULL and "") */
+    const char *posInfo = "!4903.50N/07201.75W[Portable / SOTA";
+    encLen = ax25_encodeUi("APU062", 0, "VK5URD", 0, nullptr, 0, posInfo, enc,
+                           sizeof(enc));
+    CHECK(encLen == 14U + 2U + strlen(posInfo));
+    CHECK((enc[6] & 0x81U) == 0x80U);  /* dst: cmd=1, last=0 */
+    CHECK((enc[13] & 0x81U) == 0x01U); /* src: last=1 */
+    CHECK(ax25_decode(enc, encLen, &fr));
+    CHECK(fr.nDigi == 0 && strcmp(fr.dst, "APU062") == 0
+          && strcmp(fr.src, "VK5URD") == 0);
+    aprs_parse(fr.info, fr.infoLen, &in);
+    CHECK(in.type == APRS_POSITION && in.hasPos);
+    CHECK(near(in.lat, 49058333) && near(in.lon, -72029167));
+    CHECK(in.symTable == '/' && in.symCode == '['
+          && strcmp(in.text, "Portable / SOTA") == 0);
+
+    size_t encLen2 = ax25_encodeUi("APU062", 0, "VK5URD", 0, "", 1, posInfo,
+                                   enc, sizeof(enc));
+    CHECK(encLen2 == encLen);
+
+    /* ax25_encodeUi: invalid arguments & capacity checks */
+    CHECK(ax25_encodeUi(nullptr, 0, "VK5URD", 0, nullptr, 0, ">Hi", enc,
+                        sizeof(enc))
+          == 0U);
+    CHECK(ax25_encodeUi("", 0, "VK5URD", 0, nullptr, 0, ">Hi", enc,
+                        sizeof(enc))
+          == 0U);
+    CHECK(ax25_encodeUi("APU062", 0, nullptr, 0, nullptr, 0, ">Hi", enc,
+                        sizeof(enc))
+          == 0U);
+    CHECK(ax25_encodeUi("APU062", 0, "", 0, nullptr, 0, ">Hi", enc,
+                        sizeof(enc))
+          == 0U);
+    CHECK(ax25_encodeUi("APU062", 0, "VK5URD", 0, nullptr, 0, ">Hi", nullptr,
+                        sizeof(enc))
+          == 0U);
+    CHECK(ax25_encodeUi("APU062", 0, "VK5URD", 0, nullptr, 0, ">Hi", enc, 18U)
+          == 0U); /* Needs 14 + 2 + 3 = 19 bytes */
+    std::string hugeInfo(AX25_MAX_FRAME, 'A');
+    CHECK(ax25_encodeUi("APU062", 0, "VK5URD", 0, nullptr, 0,
+                        hugeInfo.c_str(), enc, sizeof(enc))
+          == 0U);
 }
 
 static void coreTests()
@@ -453,6 +513,86 @@ static void coreTests()
     CHECK(aprs_txQueue(r1.data(), r1.size()));
     aprs_stop();
     CHECK(aprs_txNext(buf, sizeof(buf)) == 0U);
+
+    /* 6. On-radio beacon messages, intervals and aprs_sendBeacon() */
+    CHECK(strcmp(aprs_beaconMsgName(0), "Ultra 62 handheld") == 0);
+    for (uint8_t i = 0; i < APRS_BEACON_MSG_COUNT; i++)
+        CHECK(aprs_beaconMsgName(i) != nullptr
+              && strlen(aprs_beaconMsgName(i)) > 0);
+    CHECK(strcmp(aprs_beaconMsgName(99), aprs_beaconMsgName(0)) == 0);
+
+    CHECK(aprs_beaconIntervalMs(0) == 0U
+          && strcmp(aprs_beaconIntervalName(0), "Off") == 0);
+    CHECK(aprs_beaconIntervalMs(1) == 60000U
+          && strcmp(aprs_beaconIntervalName(1), "1 min") == 0);
+    CHECK(aprs_beaconIntervalMs(2) == 300000U
+          && strcmp(aprs_beaconIntervalName(2), "5 min") == 0);
+    CHECK(aprs_beaconIntervalMs(3) == 600000U
+          && strcmp(aprs_beaconIntervalName(3), "10 min") == 0);
+    CHECK(aprs_beaconIntervalMs(4) == 900000U
+          && strcmp(aprs_beaconIntervalName(4), "15 min") == 0);
+    CHECK(aprs_beaconIntervalMs(99) == 0U
+          && strcmp(aprs_beaconIntervalName(99), "Off") == 0);
+
+    /* Stopped -> APRS_TX_OFF */
+    CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_OFF);
+
+    aprs_start();
+    aprs_setFrequency(145175000U);
+
+    /* Invalid callsign / coordinates -> APRS_TX_BAD */
+    CHECK(aprs_sendBeacon(nullptr, 0, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("", 0, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("N0CALL", 0, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("n0call", 7, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("VK5URD", 7, 0, 900001, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, -1800001) == APRS_TX_BAD);
+
+    /* Out of band -> APRS_TX_BAND */
+    aprs_setFrequency(143999000U);
+    CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_BAND);
+    aprs_setFrequency(145175000U);
+
+    /* Status beacon (latE4 == 0 && lonE4 == 0) */
+    CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_OK);
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U);
+    ax25_frame_t bfr;
+    aprs_info_t bin;
+    CHECK(ax25_decode(buf, n, &bfr));
+    CHECK(strcmp(bfr.dst, "APU062") == 0 && strcmp(bfr.src, "VK5URD-7") == 0
+          && bfr.nDigi == 1 && strcmp(bfr.digi[0], "WIDE1-1") == 0);
+    aprs_parseFrame(&bfr, &bin);
+    CHECK(bin.type == APRS_STATUS && !bin.hasPos
+          && strcmp(bin.text, "Ultra 62 handheld") == 0);
+
+    /* Position beacon (S/E hemisphere: Adelaide -34.9285, +138.6007) */
+    CHECK(aprs_sendBeacon("VK5URD", 9, 3, -349285, 1386007) == APRS_TX_OK);
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    aprs_parseFrame(&bfr, &bin);
+    CHECK(bin.type == APRS_POSITION && bin.hasPos);
+    CHECK(abs(bin.lat - (-34928500)) <= 200
+          && abs(bin.lon - 138600700) <= 200);
+    CHECK(bin.symTable == '/' && bin.symCode == '['
+          && strcmp(bin.text, "Portable / SOTA") == 0);
+
+    /* Position beacon (N/W hemisphere: +49.0583, -72.0292) */
+    CHECK(aprs_sendBeacon("VK5URD", 0, 1, 490583, -720292) == APRS_TX_OK);
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    aprs_parseFrame(&bfr, &bin);
+    CHECK(bin.type == APRS_POSITION && bin.hasPos);
+    CHECK(abs(bin.lat - 49058333) <= 10 && abs(bin.lon - (-72029167)) <= 10);
+    CHECK(bin.symTable == '/' && bin.symCode == '['
+          && strcmp(bin.text, "QRV on 145.175 / FM") == 0);
+
+    /* Queue full -> APRS_TX_FULL */
+    for (int i = 0; i < APRS_TXQ_MAX; i++)
+        CHECK(aprs_sendBeacon("VK5URD", 7, (uint8_t)i, 0, 0) == APRS_TX_OK);
+    CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_FULL);
+
+    aprs_stop();
 }
 
 static int decodeFile(const char *path)

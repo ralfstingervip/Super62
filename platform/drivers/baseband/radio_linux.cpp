@@ -32,6 +32,7 @@ void radio_setOpmode(const enum opmode mode)
     if(mode == OPMODE_APRS) mStr = "APRS";
     if(mode == OPMODE_P25)  mStr = "P25";
     if(mode == OPMODE_YSF)  mStr = "YSF";
+    if(mode == OPMODE_DSTAR) mStr = "DSTAR";
 
     printf("radio_linux: setting opmode to %s\n", mStr.c_str());
 }
@@ -88,5 +89,12 @@ rssi_t radio_spectrumRssi(uint32_t hz)
 
 void radio_spectrumStop()
 {
+}
+#endif
+
+#ifdef CONFIG_FAST_COPY
+uint16_t radio_readRxTone(void)
+{
+    return 0;
 }
 #endif

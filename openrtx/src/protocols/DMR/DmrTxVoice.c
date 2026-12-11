@@ -89,7 +89,12 @@ typedef char voiceBits[VOICE_BITS_MAX];
 static voiceBits queue[QUEUE_FRAMES] LARGE;
 static unsigned queueHead;
 static unsigned queueCount;
-static bool codecImbe;
+enum txVoiceCodec {
+    CODEC_AMBE2450 = 0,
+    CODEC_IMBE4400 = 1,
+    CODEC_AMBE2400 = 2,
+};
+static enum txVoiceCodec codecMode;
 
 /* Encoding thread only. The encoder is made once and kept: mbelib-neo's
  * allocator on the C62 never frees (lib/mbelib-neo/openrtx_alloc.c) */
@@ -98,6 +103,10 @@ static bool encoderFailed;
 #ifdef CONFIG_P25_TX_VOICE
 static mbe_imbe4400_encoder *imbeEncoder;
 static bool imbeEncoderFailed;
+#endif
+#ifdef CONFIG_DSTAR_TX_VOICE
+static mbe_ambe2400_encoder *dstarEncoder;
+static bool dstarEncoderFailed;
 #endif
 #ifdef __ZEPHYR__
 /* Shared DTCM vocoder scratchpad and 48 kB PSRAM stack (openrtx_alloc.c):
@@ -308,14 +317,19 @@ static void encode(void)
 static void encodeRaw(bool quiet)
 {
     voiceBits f;
-    size_t nbits = codecImbe ? 88u : 49u;
+    size_t nbits = (codecMode == CODEC_IMBE4400) ? 88u : 49u;
     int rc;
 #ifdef __ZEPHYR__
     uint32_t start = k_cycle_get_32();
 #endif
 #ifdef CONFIG_P25_TX_VOICE
-    if (codecImbe)
+    if (codecMode == CODEC_IMBE4400)
         rc = mbe_encodeImbe4400Parms(imbeEncoder, in, f, &curMp, &prevMp);
+    else
+#endif
+#ifdef CONFIG_DSTAR_TX_VOICE
+    if (codecMode == CODEC_AMBE2400)
+        rc = mbe_encodeAmbe2400Parms(dstarEncoder, in, f, &curMp, &prevMp);
     else
 #endif
         rc = mbe_encodeAmbe2450Parms(encoder, in, f, &curMp, &prevMp);
@@ -374,7 +388,7 @@ static void encodeTail(void)
     encodeRaw(true);
 
     size_t len = tailLen;
-    if (codecImbe) {
+    if (codecMode != CODEC_AMBE2450) {
         float phase = 0.0f;
         for (size_t i = 0; i < len; i++) {
             if (tail[i] == 0) {
@@ -449,7 +463,7 @@ static void *encodeThread(void *arg)
 {
     (void)arg;
 #ifdef CONFIG_DMR_TX
-    if (!codecImbe)
+    if (codecMode == CODEC_AMBE2450)
         silentInit();
 #endif
     firInit();
@@ -496,7 +510,7 @@ static void *encodeThread(void *arg)
     return NULL;
 }
 
-static bool startCommon(bool imbe)
+static bool startCommon(enum txVoiceCodec mode)
 {
     if (running)
         return true;
@@ -504,9 +518,9 @@ static bool startCommon(bool imbe)
 #ifdef __ZEPHYR__
     mbe_openrtxInitOnce();
 #endif
-    codecImbe = imbe;
+    codecMode = mode;
 #ifdef CONFIG_P25_TX_VOICE
-    if (imbe) {
+    if (mode == CODEC_IMBE4400) {
         if (imbeEncoderFailed)
             return false;
         if (imbeEncoder == NULL) {
@@ -519,7 +533,24 @@ static bool startCommon(bool imbe)
         mbe_imbe4400EncoderReset(imbeEncoder);
     } else
 #else
-    if (imbe)
+    if (mode == CODEC_IMBE4400)
+        return false;
+#endif
+#ifdef CONFIG_DSTAR_TX_VOICE
+    if (mode == CODEC_AMBE2400) {
+        if (dstarEncoderFailed)
+            return false;
+        if (dstarEncoder == NULL) {
+            dstarEncoder = mbe_ambe2400EncoderAlloc();
+            if (dstarEncoder == NULL) {
+                dstarEncoderFailed = true;
+                return false;
+            }
+        }
+        mbe_ambe2400EncoderReset(dstarEncoder);
+    } else
+#else
+    if (mode == CODEC_AMBE2400)
         return false;
 #endif
     {
@@ -583,12 +614,17 @@ static bool startCommon(bool imbe)
 
 bool dmrTxVoice_start(void)
 {
-    return startCommon(false);
+    return startCommon(CODEC_AMBE2450);
 }
 
 bool dmrTxVoice_startImbe(void)
 {
-    return startCommon(true);
+    return startCommon(CODEC_IMBE4400);
+}
+
+bool dmrTxVoice_startDstar(void)
+{
+    return startCommon(CODEC_AMBE2400);
 }
 
 void dmrTxVoice_stop(void)
@@ -643,7 +679,7 @@ static bool take(ambeBits *bits, unsigned n)
 
 bool dmrTxVoice_frames49(char bits[5][49])
 {
-    if (codecImbe || !takeRaw(bits, 49, 5)) {
+    if (codecMode != CODEC_AMBE2450 || !takeRaw(bits, 49, 5)) {
         statUnderruns++;
         return false;
     }
@@ -691,7 +727,7 @@ bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
     static voiceBits bits[9];
     static char imbeFr[8][23];
 
-    if (!codecImbe || !takeRaw(bits, 88, 9)) {
+    if (codecMode != CODEC_IMBE4400 || !takeRaw(bits, 88, 9)) {
         statUnderruns++;
         return false;
     }
@@ -705,6 +741,28 @@ bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
 bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
 {
     (void)frames;
+    return false;
+}
+#endif
+
+#ifdef CONFIG_DSTAR_TX_VOICE
+bool dmrTxVoice_framesDstar(uint8_t bytes[9])
+{
+    static char bits[49];
+    static char ambeFr[4][24];
+
+    if (codecMode != CODEC_AMBE2400 || !takeRaw(bits, 49, 1)) {
+        statUnderruns++;
+        return false;
+    }
+    mbe_encodeAmbe3600x2400Frame(bits, ambeFr);
+    mbe_encodeDStarDVData(ambeFr, bytes);
+    return true;
+}
+#else
+bool dmrTxVoice_framesDstar(uint8_t bytes[9])
+{
+    (void)bytes;
     return false;
 }
 #endif
@@ -835,6 +893,11 @@ bool dmrTxVoice_startImbe(void)
     return false;
 }
 
+bool dmrTxVoice_startDstar(void)
+{
+    return false;
+}
+
 void dmrTxVoice_stop(void)
 {
 }
@@ -864,6 +927,12 @@ bool dmrTxVoice_frames49(char bits[5][49])
 bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
 {
     (void)frames;
+    return false;
+}
+
+bool dmrTxVoice_framesDstar(uint8_t bytes[9])
+{
+    (void)bytes;
     return false;
 }
 

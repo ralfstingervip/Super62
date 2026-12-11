@@ -1334,6 +1334,10 @@ static const char *_ui_callModeName(uint8_t mode)
         case OPMODE_YSF:
             return "YSF";
 #endif
+#ifdef CONFIG_DSTAR
+        case OPMODE_DSTAR:
+            return "D-STAR";
+#endif
         default:
             return "TETRA";
     }
@@ -2363,6 +2367,27 @@ void _ui_drawMainTop(ui_state_t * ui_state)
         }
     }
 #endif
+#ifdef CONFIG_DSTAR
+    if (last_state.channel.mode == OPMODE_DSTAR) {
+        color_t dstarCol = { 90, 200, 255, 255 };
+        point_t pos = { topFreeLeft, (uint16_t)(layout.top_pos.y - 2) };
+        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, dstarCol, "S");
+        topFreeLeft += gfx_getTextWidth(FONT_SIZE_6PT, "S ") + 2;
+    }
+#endif
+#ifndef CONFIG_UI_FM_SCREEN
+    if ((last_state.channel.mode == OPMODE_FM)
+        && last_state.settings.dwEnabled
+        && (last_state.settings.dwFreq > 0)) {
+        color_t dwCol = ui_state->dw_holding
+                            ? (color_t){ 60, 255, 120, 255 }
+                            : yellow_fab413;
+        const char *dwTag = ui_state->dw_holding ? "DW RX" : "DW";
+        point_t pos = { topFreeLeft, layout.top_pos.y };
+        gfx_print(pos, layout.top_font, TEXT_ALIGN_LEFT, dwCol, "%s", dwTag);
+        topFreeLeft += gfx_getTextWidth(layout.top_font, dwTag) + 4;
+    }
+#endif
 #if CONFIG_SCREEN_HEIGHT <= 127
     if (ui_state->input_locked == true)
       gfx_drawSymbol(layout.top_pos, layout.top_symbol_size, TEXT_ALIGN_LEFT,
@@ -2696,6 +2721,9 @@ extern void _ui_drawP25Main(ui_state_t *ui_state, bool memory);
 #ifdef CONFIG_YSF
 extern void _ui_drawYsfMain(ui_state_t *ui_state, bool memory);
 #endif
+#ifdef CONFIG_DSTAR
+extern void _ui_drawDstarMain(ui_state_t *ui_state, bool memory);
+#endif
 
 /**
  * Main screens drawn by ui_modes.c: FM, M17, DMR, NXDN, P25 and YSF.
@@ -2729,6 +2757,11 @@ static bool _ui_drawModeMain(ui_state_t *ui_state, bool memory)
         #ifdef CONFIG_YSF
         case OPMODE_YSF:
             _ui_drawYsfMain(ui_state, memory);
+            return true;
+        #endif
+        #ifdef CONFIG_DSTAR
+        case OPMODE_DSTAR:
+            _ui_drawDstarMain(ui_state, memory);
             return true;
         #endif
         #if defined(CONFIG_UI_FM_SCREEN) && defined(CONFIG_M17)

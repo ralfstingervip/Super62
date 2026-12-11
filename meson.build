@@ -67,6 +67,7 @@ openrtx_src = ['openrtx/src/core/state.c',
                'openrtx/src/rtx/OpMode_M17.cpp',
                'openrtx/src/rtx/OpMode_P25.cpp',
                'openrtx/src/rtx/OpMode_YSF.cpp',
+               'openrtx/src/rtx/OpMode_DSTAR.cpp',
                'openrtx/src/protocols/M17/DSP.cpp',
                'openrtx/src/protocols/M17/Golay.cpp',
                'openrtx/src/protocols/M17/MetaText.cpp',
@@ -88,7 +89,13 @@ openrtx_src = ['openrtx/src/core/state.c',
                'openrtx/src/protocols/YSF/YsfLink.c',
                'openrtx/src/protocols/YSF/YsfStatus.c',
                'openrtx/src/protocols/YSF/YsfSpeech.c',
-               'openrtx/src/protocols/YSF/YsfTx.c']
+               'openrtx/src/protocols/YSF/YsfTx.c',
+               'openrtx/src/protocols/DSTAR/DstarFec.c',
+               'openrtx/src/protocols/DSTAR/DstarDemod.c',
+               'openrtx/src/protocols/DSTAR/DstarLink.c',
+               'openrtx/src/protocols/DSTAR/DstarStatus.c',
+               'openrtx/src/protocols/DSTAR/DstarSpeech.c',
+               'openrtx/src/protocols/DSTAR/DstarTx.c']
 
 openrtx_inc = ['openrtx/include', 'platform']
 
@@ -1464,6 +1471,16 @@ ysf_test = executable('ysf_test',
                                  'tests/unit/ysf.cpp'],
                       kwargs  : unit_test_opts)
 
+# D-STAR receiver & transmitter: FEC, GMSK, link layer, status
+dstar_test = executable('dstar_test',
+                        sources : ['openrtx/src/protocols/DSTAR/DstarFec.c',
+                                   'openrtx/src/protocols/DSTAR/DstarDemod.c',
+                                   'openrtx/src/protocols/DSTAR/DstarLink.c',
+                                   'openrtx/src/protocols/DSTAR/DstarStatus.c',
+                                   'openrtx/src/protocols/DSTAR/DstarTx.c',
+                                   'tests/unit/dstar.cpp'],
+                        kwargs  : unit_test_opts)
+
 tetra_focus_test = executable('tetra_focus_test',
                               sources : ['openrtx/src/protocols/TETRA/TetraFocus.c',
                                          'tests/unit/tetra_focus.cpp'],
@@ -1524,6 +1541,7 @@ test('DMR Receive Test',     dmr_rx_test)
 test('NXDN Receive Test',    nxdn_rx_test)
 test('P25 Receive Test',     p25_test)
 test('YSF Receive Test',     ysf_test)
+test('D-STAR Receive Test',  dstar_test)
 test('M17 Baseband Replay Test', m17_replay_test, timeout : 120) # ~40 s in CI with coverage
 
 # TETRA receive chain on a synthetic cell: libtetra's signal generator,

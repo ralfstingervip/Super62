@@ -88,6 +88,61 @@ bool ax25_decode(const uint8_t *frame, size_t len, ax25_frame_t *out)
     return true;
 }
 
+static void encode_addr(uint8_t *out, const char *call, uint8_t ssid,
+                        bool cmd, bool last)
+{
+    size_t i = 0;
+
+    while ((i < 6) && (call[i] != '\0')) {
+        char c = call[i];
+        if ((c >= 'a') && (c <= 'z'))
+            c = (char)(c - 'a' + 'A');
+        out[i] = (uint8_t)((uint8_t)c << 1);
+        i++;
+    }
+    while (i < 6) {
+        out[i] = (uint8_t)(' ' << 1);
+        i++;
+    }
+
+    out[6] = (uint8_t)(0x60u | ((ssid & 0x0Fu) << 1)
+                       | (cmd ? 0x80u : 0x00u)
+                       | (last ? 0x01u : 0x00u));
+}
+
+size_t ax25_encodeUi(const char *dst, uint8_t dstSsid,
+                     const char *src, uint8_t srcSsid,
+                     const char *digi, uint8_t digiSsid,
+                     const char *info,
+                     uint8_t *out, size_t outCap)
+{
+    if ((dst == NULL) || (dst[0] == '\0') || (dst[0] == ' ')
+        || (src == NULL) || (src[0] == '\0') || (src[0] == ' ')
+        || (out == NULL))
+        return 0;
+
+    bool hasDigi = (digi != NULL) && (digi[0] != '\0') && (digi[0] != ' ');
+    size_t nAddr = hasDigi ? 3u : 2u;
+    size_t infoLen = (info != NULL) ? strlen(info) : 0u;
+    size_t total = nAddr * 7u + 2u + infoLen;
+
+    if ((total > outCap) || (total > AX25_MAX_FRAME))
+        return 0;
+
+    encode_addr(&out[0], dst, dstSsid, true, false);
+    encode_addr(&out[7], src, srcSsid, false, !hasDigi);
+    if (hasDigi)
+        encode_addr(&out[14], digi, digiSsid, false, true);
+
+    size_t p = nAddr * 7u;
+    out[p] = 0x03u;     /* UI frame control */
+    out[p + 1] = 0xF0u; /* No layer 3 protocol */
+    if (infoLen > 0)
+        memcpy(&out[p + 2], info, infoLen);
+
+    return total;
+}
+
 static void put(char *out, size_t size, size_t *n, char c)
 {
     if (*n + 1 < size)

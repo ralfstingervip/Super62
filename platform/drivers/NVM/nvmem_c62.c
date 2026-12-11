@@ -116,6 +116,16 @@ struct memchRecord {
     uint8_t rxTone;
     uint8_t txTone;
     uint8_t power; /* Hundreds of mW */
+    /*
+     * Multi-mode extension (all zero on legacy FM slots):
+     *   reserved[0]: bits 6..0 = enum opmode (0 -> legacy OPMODE_FM),
+     *                bit 7     = MEMCH_M_RX_ONLY
+     *   reserved[1..3]: mode-specific parameters:
+     *     DMR: [1] = rxColorCode | (txColorCode << 4), [2] = dmr_timeslot
+     *     P25: [1] = rxNac & 0xFF, [2] = (rxNac >> 8) & 0xFF, [3] = p25.flags
+     *     YSF: [1] = rxDgId
+     *     M17: [1] = rxCan | (txCan << 4)
+     */
     uint8_t reserved[4];
 } __attribute__((packed));
 
@@ -127,6 +137,9 @@ struct memchRecord {
 #define MEMCH_F_TX_DCS 0x20
 #define MEMCH_F_RX_INV 0x40
 #define MEMCH_F_TX_INV 0x80
+
+#define MEMCH_M_MODE_MASK 0x7Fu
+#define MEMCH_M_RX_ONLY   0x80u
 
 struct memchHeader {
     uint32_t magic;
@@ -222,6 +235,23 @@ bool memch_used(uint16_t slot)
     return slot < MEMCH_SLOTS && (memTable[slot].flags & MEMCH_F_USED);
 }
 
+static bool memchValidMode(uint8_t mode)
+{
+    switch (mode) {
+        case OPMODE_FM:
+        case OPMODE_DMR:
+        case OPMODE_M17:
+        case OPMODE_TETRA:
+        case OPMODE_NXDN:
+        case OPMODE_P25:
+        case OPMODE_YSF:
+        case OPMODE_DSTAR:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool memch_read(uint16_t slot, channel_t *ch)
 {
     if (!memch_used(slot))
@@ -229,41 +259,100 @@ bool memch_read(uint16_t slot, channel_t *ch)
 
     const struct memchRecord *r = &memTable[slot];
     memset(ch, 0, sizeof(*ch));
-    ch->mode = OPMODE_FM;
+
+    uint8_t mode = r->reserved[0] & MEMCH_M_MODE_MASK;
+    if (mode == 0 || !memchValidMode(mode))
+        mode = OPMODE_FM;
+
+    ch->mode = mode;
     ch->bandwidth = (r->flags & MEMCH_F_WIDE) ? BW_25 : BW_12_5;
+    ch->rx_only = (r->reserved[0] & MEMCH_M_RX_ONLY) ? 1 : 0;
     ch->rx_frequency = r->rx;
     ch->tx_frequency = r->tx;
     ch->power = (uint32_t)r->power * 100;
-    ch->fm.rxToneEn = (r->flags & MEMCH_F_RX_TONE) ? 1 : 0;
-    ch->fm.txToneEn = (r->flags & MEMCH_F_TX_TONE) ? 1 : 0;
-    ch->fm.rxTone = r->rxTone & 0x7f;
-    ch->fm.txTone = r->txTone & 0x7f;
-    ch->rxDcs = (r->flags & MEMCH_F_RX_DCS) ? 1 : 0;
-    ch->txDcs = (r->flags & MEMCH_F_TX_DCS) ? 1 : 0;
-    ch->rxDcsInv = (r->flags & MEMCH_F_RX_INV) ? 1 : 0;
-    ch->txDcsInv = (r->flags & MEMCH_F_TX_INV) ? 1 : 0;
+
+    switch (mode) {
+        case OPMODE_FM:
+            ch->fm.rxToneEn = (r->flags & MEMCH_F_RX_TONE) ? 1 : 0;
+            ch->fm.txToneEn = (r->flags & MEMCH_F_TX_TONE) ? 1 : 0;
+            ch->fm.rxTone = r->rxTone & 0x7f;
+            ch->fm.txTone = r->txTone & 0x7f;
+            ch->rxDcs = (r->flags & MEMCH_F_RX_DCS) ? 1 : 0;
+            ch->txDcs = (r->flags & MEMCH_F_TX_DCS) ? 1 : 0;
+            ch->rxDcsInv = (r->flags & MEMCH_F_RX_INV) ? 1 : 0;
+            ch->txDcsInv = (r->flags & MEMCH_F_TX_INV) ? 1 : 0;
+            break;
+        case OPMODE_DMR:
+            ch->dmr.rxColorCode = r->reserved[1] & 0x0f;
+            ch->dmr.txColorCode = (r->reserved[1] >> 4) & 0x0f;
+            ch->dmr.dmr_timeslot = r->reserved[2];
+            break;
+        case OPMODE_M17:
+            ch->m17.rxCan = r->reserved[1] & 0x0f;
+            ch->m17.txCan = (r->reserved[1] >> 4) & 0x0f;
+            break;
+        case OPMODE_P25:
+            ch->p25.rxNac = (uint16_t)r->reserved[1]
+                          | ((uint16_t)r->reserved[2] << 8);
+            ch->p25.flags = r->reserved[3];
+            ch->p25.siteIdx = 0xFF;
+            break;
+        case OPMODE_YSF:
+            ch->ysf.rxDgId = r->reserved[1];
+            break;
+        default:
+            break;
+    }
+
     strncpy(ch->name, r->name, sizeof(ch->name) - 1);
     return true;
 }
 
 int memch_save(uint16_t slot, const channel_t *ch)
 {
-    if (slot >= MEMCH_SLOTS || ch->mode != OPMODE_FM)
+    if (slot >= MEMCH_SLOTS || !memchValidMode(ch->mode))
         return -1;
 
     struct memchRecord r;
     memset(&r, 0, sizeof(r));
     r.rx = ch->rx_frequency;
     r.tx = ch->tx_frequency;
-    r.flags = MEMCH_F_USED | ((ch->bandwidth == BW_25) ? MEMCH_F_WIDE : 0)
-            | (ch->fm.rxToneEn ? MEMCH_F_RX_TONE : 0)
-            | (ch->fm.txToneEn ? MEMCH_F_TX_TONE : 0)
-            | (ch->rxDcs ? MEMCH_F_RX_DCS : 0)
-            | (ch->txDcs ? MEMCH_F_TX_DCS : 0)
-            | (ch->rxDcsInv ? MEMCH_F_RX_INV : 0)
-            | (ch->txDcsInv ? MEMCH_F_TX_INV : 0);
-    r.rxTone = ch->fm.rxTone;
-    r.txTone = ch->fm.txTone;
+    r.flags = MEMCH_F_USED | ((ch->bandwidth == BW_25) ? MEMCH_F_WIDE : 0);
+    r.reserved[0] = (uint8_t)((ch->mode & MEMCH_M_MODE_MASK)
+                              | (ch->rx_only ? MEMCH_M_RX_ONLY : 0u));
+
+    switch (ch->mode) {
+        case OPMODE_FM:
+            r.flags |= (ch->fm.rxToneEn ? MEMCH_F_RX_TONE : 0)
+                    | (ch->fm.txToneEn ? MEMCH_F_TX_TONE : 0)
+                    | (ch->rxDcs ? MEMCH_F_RX_DCS : 0)
+                    | (ch->txDcs ? MEMCH_F_TX_DCS : 0)
+                    | (ch->rxDcsInv ? MEMCH_F_RX_INV : 0)
+                    | (ch->txDcsInv ? MEMCH_F_TX_INV : 0);
+            r.rxTone = ch->fm.rxTone;
+            r.txTone = ch->fm.txTone;
+            break;
+        case OPMODE_DMR:
+            r.reserved[1] = (uint8_t)((ch->dmr.rxColorCode & 0x0f)
+                                      | ((ch->dmr.txColorCode & 0x0f) << 4));
+            r.reserved[2] = ch->dmr.dmr_timeslot;
+            break;
+        case OPMODE_M17:
+            r.reserved[1] = (uint8_t)((ch->m17.rxCan & 0x0f)
+                                      | ((ch->m17.txCan & 0x0f) << 4));
+            break;
+        case OPMODE_P25:
+            r.reserved[1] = (uint8_t)(ch->p25.rxNac & 0xff);
+            r.reserved[2] = (uint8_t)((ch->p25.rxNac >> 8) & 0xff);
+            r.reserved[3] = ch->p25.flags;
+            break;
+        case OPMODE_YSF:
+            r.reserved[1] = ch->ysf.rxDgId;
+            break;
+        default:
+            break;
+    }
+
     uint32_t p = (ch->power + 50) / 100;
     r.power = (uint8_t)((p > 255) ? 255 : p);
     if (ch->name[0] != '\0')

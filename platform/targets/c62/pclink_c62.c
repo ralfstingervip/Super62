@@ -78,6 +78,9 @@
 #ifdef CONFIG_YSF
 #include "protocols/YSF/YsfStatus.h"
 #endif
+#ifdef CONFIG_DSTAR
+#include "protocols/DSTAR/DstarStatus.h"
+#endif
 #include "pclink_c62.h"
 #include "core/graphics.h"
 #ifdef CONFIG_APRS
@@ -162,6 +165,9 @@ static struct p25Status p25 __attribute__((section(".psram_section")));
 #endif
 #ifdef CONFIG_YSF
 static struct ysfStatus ysf __attribute__((section(".psram_section")));
+#endif
+#ifdef CONFIG_DSTAR
+static struct dstarStatus dstar __attribute__((section(".psram_section")));
 #endif
 
 void pclink_pushSample(int16_t sample)
@@ -420,7 +426,7 @@ static void infoPacket(long long now)
     field("bat", "%u", state.charge);
 #ifdef C62_PCLINK_CMD
     {
-        static const char letters[] = "?FDMTN PY";
+        static const char letters[] = "?FDMTN PYS";
         uint8_t modes[10];
         char ctl[sizeof(modes) + 1];
         uint8_t n = ui_modesBuiltIn(modes, sizeof(modes));
@@ -444,6 +450,9 @@ static void infoPacket(long long now)
 #endif
 #if defined(CONFIG_YSF_TX) && defined(CONFIG_DMR_TX_VOICE)
         txa[t++] = 'Y';
+#endif
+#if defined(CONFIG_DSTAR_TX) && defined(CONFIG_DSTAR_TX_VOICE)
+        txa[t++] = 'S';
 #endif
         txa[t] = '\0';
         field("txa", "%s", txa);
@@ -595,6 +604,15 @@ static void infoPacket(long long now)
             field("bad", "%lu", (unsigned long)ysf.badFrames);
             break;
 #endif
+#ifdef CONFIG_DSTAR
+        case OPMODE_DSTAR:
+            dstarStatus_get(&dstar);
+            field("se", "%u", (unsigned)dstar.symErr);
+            field("inv", "%d", dstar.inverted ? 1 : 0);
+            field("good", "%lu", (unsigned long)dstar.good);
+            field("bad", "%lu", (unsigned long)dstar.bad);
+            break;
+#endif
         default:
             break;
     }
@@ -631,7 +649,7 @@ static bool statusPacket(long long now)
 
     uint8_t mode = state.channel.mode;
     rtxStatus_t rtx = rtx_getCurrentStatus();
-    static const char modes[] = "?FDMTN PY";
+    static const char modes[] = "?FDMTN PYS";
     char nameBuf[CPS_STR_SIZE + 1];
     memcpy(nameBuf, state.channel.name, CPS_STR_SIZE);
     nameBuf[CPS_STR_SIZE] = '\0';
@@ -882,6 +900,29 @@ static bool statusPacket(long long now)
             name("dst", c->call.dst);
             name("up", c->call.up);
             name("dn", c->call.down);
+            break;
+        }
+#endif
+#ifdef CONFIG_DSTAR
+        case OPMODE_DSTAR: {
+            dstarStatus_get(&dstar);
+            const struct dstarStatusCall *c = dstarStatus_shownCall(&dstar, now);
+            bool on = c != NULL && c->active;
+            field("rx", "%d", on);
+            field("lock", "%d", dstar.lock ? 1 : 0);
+            field("sl", "%u", rssiToSlevel(rtx_getRssi()));
+            field("dec", "%u", decLevel(dstar.lock, (uint8_t)(dstar.symErr > 255u ? 255u : dstar.symErr)));
+            field("call", "%d", on);
+            if (c == NULL)
+                break;
+            field("shw", "1");
+            field("ca", "%lu", (unsigned long)(now - c->start));
+            name("src", c->call.my);
+            name("dst", c->call.ur);
+            name("rpt1", c->call.rpt1);
+            name("rpt2", c->call.rpt2);
+            if (c->call.text[0] != '\0')
+                name("txt", c->call.text);
             break;
         }
 #endif

@@ -52,6 +52,7 @@ static const struct builtinChannel channels[] = {
 #define P25_TG(...)
 #define P25_RID(...)
 #define YSF_CHANNEL(name, freq, ...) { (name), (freq), OPMODE_YSF },
+#define DSTAR_CHANNEL(name, freq, ...) { (name), (freq), OPMODE_DSTAR },
 #define TETRA_FILTER(...)
 #define TETRA_ID(...)
 #define TETRA_LA(...)
@@ -61,6 +62,7 @@ static const struct builtinChannel channels[] = {
 #undef TETRA_LA
 #undef TETRA_ID
 #undef TETRA_FILTER
+#undef DSTAR_CHANNEL
 #undef YSF_CHANNEL
 #undef P25_RID
 #undef P25_TG

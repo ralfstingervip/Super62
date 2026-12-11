@@ -28,7 +28,8 @@ extern "C" {
  * seconds after the last change, as the settings are.
  */
 
-#define CHEDITS_MAX 32
+/* Capped at 15 so the eeep record (4 + 15 * 16 = 244 B) stays <= 254 B */
+#define CHEDITS_MAX 15
 
 /**
  * Load the edits stored (at start up).

@@ -89,13 +89,39 @@ uint32_t aprs_generation(void);
  */
 size_t aprs_rawNext(uint32_t *seq, uint8_t *buf, size_t bufSize);
 
-/* ---- Transmit (frames come from the PC link) ---- */
+/* ---- Transmit (frames come from the PC link or on-radio beacon) ---- */
 
-#define APRS_TXQ_MAX 4
+#define APRS_TXQ_MAX               4
+#define APRS_BEACON_MSG_COUNT      6
+#define APRS_BEACON_INTERVAL_COUNT 5
+
+enum aprsTxResult {
+    APRS_TX_OK = 0,
+    APRS_TX_OFF,
+    APRS_TX_BAD,
+    APRS_TX_BAND,
+    APRS_TX_FULL,
+};
 
 /** Queue a frame (no FCS). False if the queue is full, the frame is bad or
  *  the APRS mode is not running. */
 bool aprs_txQueue(const uint8_t *frame, size_t len);
+
+/** Canned beacon message text for idx (0..APRS_BEACON_MSG_COUNT-1). */
+const char *aprs_beaconMsgName(uint8_t idx);
+
+/** Beacon interval in milliseconds (0 = Off, 1..4 = 1/5/10/15 min). */
+uint32_t    aprs_beaconIntervalMs(uint8_t idx);
+const char *aprs_beaconIntervalName(uint8_t idx);
+
+/**
+ * Build and queue an on-radio APRS beacon UI frame.
+ * Formats an uncompressed position packet if latE4 or lonE4 is non-zero
+ * (coordinates in 1e-4 degrees), otherwise an APRS status packet.
+ */
+enum aprsTxResult aprs_sendBeacon(const char *callsign, uint8_t ssid,
+                                  uint8_t msgIdx, int32_t latE4,
+                                  int32_t lonE4);
 
 /** Take the next frame to send (OpMode_APRS). Returns its length or 0. */
 size_t aprs_txNext(uint8_t *buf, size_t bufSize);

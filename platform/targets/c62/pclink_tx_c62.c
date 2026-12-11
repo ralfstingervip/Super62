@@ -117,6 +117,10 @@ bool pclink_remotePtt(void)
     if (mode == OPMODE_YSF)
         return true;
 #endif
+#if defined(CONFIG_DSTAR_TX) && defined(CONFIG_DSTAR_TX_VOICE)
+    if (mode == OPMODE_DSTAR)
+        return true;
+#endif
     return mode == OPMODE_FM;
 }
 

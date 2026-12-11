@@ -263,6 +263,20 @@ typedef struct
 __attribute__((packed)) ysfInfo_t; // 4B
 
 
+/******************************************************************************
+ *                         D-STAR MODE                                        *
+ ******************************************************************************/
+
+/**
+ * Data structure containing D-STAR-specific channel information.
+ */
+typedef struct
+{
+    uint8_t _pad[4];
+}
+__attribute__((packed)) dstarInfo_t; // 4B
+
+
 
 /******************************************************************************
  *                         COMMON DATA STRUCTURES                             *
@@ -313,8 +327,9 @@ typedef struct
         fmInfo_t  fm;              //< Information block for FM channels
         dmrInfo_t dmr;             //< Information block for DMR channels
         m17Info_t m17;             //< Information block for M17 channels
-        p25Info_t p25;             //< Information block for P25 channels
-        ysfInfo_t ysf;             //< Information block for YSF channels
+        p25Info_t   p25;           //< Information block for P25 channels
+        ysfInfo_t   ysf;           //< Information block for YSF channels
+        dstarInfo_t dstar;         //< Information block for D-STAR channels
     };
 }
 __attribute__((packed)) channel_t; // 59B

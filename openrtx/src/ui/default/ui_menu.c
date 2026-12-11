@@ -27,6 +27,9 @@
 #ifdef CONFIG_YSF_TX
 #include "protocols/YSF/YsfTx.h"
 #endif
+#ifdef CONFIG_DSTAR_TX
+#include "protocols/DSTAR/DstarTx.h"
+#endif
 #include "protocols/TETRA/TetraCallRec.h"
 #include "interfaces/audio.h"
 #ifdef CONFIG_MEMCH
@@ -308,6 +311,22 @@ void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
             pos.y += layout.menu_h;
         }
     }
+}
+
+void _ui_freqTyped(char *buf, const ui_state_t *ui)
+{
+    uint32_t place = 100000000; /* First digit typed: 100 MHz */
+    uint8_t n = 0;
+
+    for (uint8_t i = 1; i <= FREQ_DIGITS; i++, place /= 10)
+    {
+        if (i == 4)
+            buf[n++] = '.';
+        buf[n++] = (i <= ui->input_position)
+                       ? (char)('0' + ui->new_rx_frequency / place % 10)
+                       : '_';
+    }
+    buf[n] = '\0';
 }
 
 int _ui_getMenuTopEntryName(char *buf, uint8_t max_len, uint8_t index)
@@ -1555,6 +1574,9 @@ static const uint8_t channelModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17,
 #ifdef CONFIG_YSF
                                         OPMODE_YSF,
 #endif
+#ifdef CONFIG_DSTAR
+                                        OPMODE_DSTAR,
+#endif
                                       };
 static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA",
 #ifdef CONFIG_NXDN_RX
@@ -1565,6 +1587,9 @@ static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA",
 #endif
 #ifdef CONFIG_YSF
                                           "YSF",
+#endif
+#ifdef CONFIG_DSTAR
+                                          "D-STAR",
 #endif
                                         };
 #define CHANNEL_MODES (sizeof(channelModes) / sizeof(channelModes[0]))
@@ -2439,6 +2464,415 @@ void _ui_drawSettingsYsf(ui_state_t *ui_state)
 }
 #endif
 
+#ifdef CONFIG_DSTAR
+static int _ui_getDstarEntryName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= settings_dstar_num)
+        return -1;
+    sniprintf(buf, max_len, "%s", settings_dstar_items[index]);
+    return 0;
+}
+
+static int _ui_getDstarValueName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= settings_dstar_num)
+        return -1;
+    switch (index) {
+#ifdef CONFIG_DSTAR_TX
+        case S_DSTAR_UR:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dstarTxUr[0] != '\0'
+                          ? last_state.settings.dstarTxUr
+                          : "CQCQCQ");
+            break;
+        case S_DSTAR_RPT1:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dstarTxRpt1[0] != '\0'
+                          ? last_state.settings.dstarTxRpt1
+                          : "Direct");
+            break;
+        case S_DSTAR_RPT2:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dstarTxRpt2[0] != '\0'
+                          ? last_state.settings.dstarTxRpt2
+                          : "Direct");
+            break;
+        case S_DSTAR_POWER: {
+            uint32_t p = last_state.channel.power;
+            if (p % 1000 == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
+                          (unsigned long)(p % 1000 / 100));
+            break;
+        }
+#else
+        case S_DSTAR_MODE:
+            sniprintf(buf, max_len, "RX only");
+            break;
+#endif
+        default:
+            break;
+    }
+    return 0;
+}
+
+void _ui_drawSettingsDstar(ui_state_t *ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "D-STAR");
+#ifdef CONFIG_DSTAR_TX
+    if (ui_state->edit_mode
+        && (ui_state->menu_selected == S_DSTAR_UR
+            || ui_state->menu_selected == S_DSTAR_RPT1
+            || ui_state->menu_selected == S_DSTAR_RPT2)) {
+        const char *label = (ui_state->menu_selected == S_DSTAR_UR)
+                                ? "UR Callsign"
+                                : (ui_state->menu_selected == S_DSTAR_RPT1)
+                                      ? "RPT1"
+                                      : "RPT2";
+        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
+        uint16_t rect_height =
+            (CONFIG_SCREEN_HEIGHT - (layout.top_h + layout.bottom_h)) / 2;
+        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
+                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
+
+        gfx_printLine(1, 4, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.menu_font, TEXT_ALIGN_LEFT,
+                      color_white, "%s", label);
+        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
+        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.input_font,
+                      TEXT_ALIGN_CENTER, color_white, ui_state->new_callsign);
+        return;
+    }
+#endif
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
+                          _ui_getDstarEntryName, _ui_getDstarValueName);
+}
+#endif
+
+/* Menu > Dual watch */
+static const char *dwItems[] = { "Enabled", "Watch Freq", "Done" };
+static const ui_state_t *dwUi;
+
+static int _ui_getDwEntryName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= 3)
+        return -1;
+    sniprintf(buf, max_len, "%s", dwItems[index]);
+    return 0;
+}
+
+static int _ui_getDwValueName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= 3)
+        return -1;
+    switch (index) {
+        case 0:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dwEnabled ? "On" : "Off");
+            break;
+        case 1:
+            if (dwUi->edit_mode && dwUi->menu_selected == 1) {
+                _ui_freqTyped(buf, dwUi);
+            } else {
+                uint32_t hz = last_state.settings.dwFreq;
+                if (hz == 0)
+                    sniprintf(buf, max_len, "146.52000");
+                else
+                    sniprintf(buf, max_len, "%lu.%05lu",
+                              (unsigned long)(hz / 1000000U),
+                              (unsigned long)(hz % 1000000U / 10U));
+            }
+            break;
+        case 2:
+            buf[0] = '\0';
+            break;
+        default:
+            return -1;
+    }
+    return 0;
+}
+
+void _ui_drawDwMenu(ui_state_t *ui_state)
+{
+    dwUi = ui_state;
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "Dual watch");
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
+                          _ui_getDwEntryName, _ui_getDwValueName);
+}
+
+#ifdef CONFIG_MEMCH
+/* Menu > Channel edit (CHEDIT_LIST / CHEDIT_ACTION / CHEDIT_FORM) */
+static const ui_state_t *cheditUi;
+
+static const char *_ui_cheditModeShort(uint8_t mode)
+{
+    switch (mode) {
+        case OPMODE_FM:    return "FM";
+        case OPMODE_DMR:   return "DMR";
+        case OPMODE_M17:   return "M17";
+        case OPMODE_TETRA: return "TET";
+        case OPMODE_NXDN:  return "NXD";
+        case OPMODE_P25:   return "P25";
+        case OPMODE_YSF:   return "YSF";
+        case OPMODE_DSTAR: return "DST";
+        default:           return "?";
+    }
+}
+
+static const char *_ui_cheditModeLong(uint8_t mode)
+{
+    switch (mode) {
+        case OPMODE_FM:    return "FM";
+        case OPMODE_DMR:   return "DMR";
+        case OPMODE_M17:   return "M17";
+        case OPMODE_TETRA: return "TETRA";
+        case OPMODE_NXDN:  return "NXDN";
+        case OPMODE_P25:   return "P25";
+        case OPMODE_YSF:   return "YSF";
+        case OPMODE_DSTAR: return "D-STAR";
+        default:           return "?";
+    }
+}
+
+static int _ui_cheditListEntry(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= MEMCH_SLOTS)
+        return -1;
+    channel_t ch;
+    if (memch_read(index, &ch))
+        sniprintf(buf, max_len, "M%u %s", (unsigned)(index + 1), ch.name);
+    else
+        sniprintf(buf, max_len, "M%u <Empty>", (unsigned)(index + 1));
+    return 0;
+}
+
+static int _ui_cheditListValue(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= MEMCH_SLOTS)
+        return -1;
+    channel_t ch;
+    buf[0] = '\0';
+    if (memch_read(index, &ch)) {
+        uint32_t hz = ch.rx_frequency;
+        sniprintf(buf, max_len, "%s %lu.%03lu",
+                  _ui_cheditModeShort(ch.mode),
+                  (unsigned long)(hz / 1000000U),
+                  (unsigned long)(hz % 1000000U / 1000U));
+    }
+    return 0;
+}
+
+void _ui_drawCheditList(ui_state_t *ui_state)
+{
+    cheditUi = ui_state;
+    gfx_clearScreen();
+    if (ui_state->chedit_status[0] != '\0'
+        && (getTick() - ui_state->chedit_status_tick) < 3000) {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  yellow_fab413, "%s", ui_state->chedit_status);
+    } else {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "Channel edit");
+    }
+    _ui_drawMenuListValue(ui_state, ui_state->chedit_slot,
+                          _ui_cheditListEntry, _ui_cheditListValue);
+}
+
+static int _ui_cheditActionEntry(char *buf, uint8_t max_len, uint8_t index)
+{
+    bool used = memch_used(cheditUi->chedit_slot);
+    uint8_t count = used ? CHEDIT_ACT_NUM : 2;
+    if (index >= count)
+        return -1;
+    switch (index) {
+        case CHEDIT_ACT_EDIT:
+            sniprintf(buf, max_len, "Edit fields");
+            break;
+        case CHEDIT_ACT_SAVE_VFO:
+            sniprintf(buf, max_len, "Save VFO here");
+            break;
+        case CHEDIT_ACT_GOTO:
+            sniprintf(buf, max_len, "Go to channel");
+            break;
+        case CHEDIT_ACT_DELETE:
+            sniprintf(buf, max_len, "%s",
+                      cheditUi->chedit_delete_armed ? "Confirm delete?"
+                                                    : "Delete slot");
+            break;
+        default:
+            return -1;
+    }
+    return 0;
+}
+
+void _ui_drawCheditAction(ui_state_t *ui_state)
+{
+    cheditUi = ui_state;
+    gfx_clearScreen();
+    channel_t ch;
+    if (memch_read(ui_state->chedit_slot, &ch))
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "M%u %.10s",
+                  (unsigned)(ui_state->chedit_slot + 1), ch.name);
+    else
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "M%u <Empty>",
+                  (unsigned)(ui_state->chedit_slot + 1));
+    _ui_drawMenuList(ui_state->chedit_action, _ui_cheditActionEntry);
+}
+
+static int _ui_cheditFormEntry(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= _ui_cheditFormCount())
+        return -1;
+    switch (_ui_cheditFormField(index)) {
+        case CHEDIT_F_NAME:       sniprintf(buf, max_len, "Name"); break;
+        case CHEDIT_F_MODE:       sniprintf(buf, max_len, "Mode"); break;
+        case CHEDIT_F_RX_FREQ:    sniprintf(buf, max_len, "RX Freq"); break;
+        case CHEDIT_F_TX_FREQ:    sniprintf(buf, max_len, "TX Freq"); break;
+        case CHEDIT_F_WIDTH:      sniprintf(buf, max_len, "Width"); break;
+        case CHEDIT_F_POWER:      sniprintf(buf, max_len, "Power"); break;
+        case CHEDIT_F_RX_ONLY:    sniprintf(buf, max_len, "RX Only"); break;
+        case CHEDIT_F_FM_RX_TONE: sniprintf(buf, max_len, "RX Tone"); break;
+        case CHEDIT_F_FM_TX_TONE: sniprintf(buf, max_len, "TX Tone"); break;
+        case CHEDIT_F_DMR_CC:     sniprintf(buf, max_len, "CC"); break;
+        case CHEDIT_F_DMR_SLOT:   sniprintf(buf, max_len, "Slot"); break;
+        case CHEDIT_F_P25_NAC:    sniprintf(buf, max_len, "NAC"); break;
+        case CHEDIT_F_YSF_DGID:   sniprintf(buf, max_len, "DG-ID"); break;
+        case CHEDIT_F_M17_CAN:    sniprintf(buf, max_len, "CAN"); break;
+        case CHEDIT_F_SAVE:       sniprintf(buf, max_len, "[ Save Channel ]"); break;
+        default:                  return -1;
+    }
+    return 0;
+}
+
+static int _ui_cheditFormValue(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= _ui_cheditFormCount())
+        return -1;
+    uint8_t field = _ui_cheditFormField(index);
+    switch (field) {
+        case CHEDIT_F_NAME:
+            sniprintf(buf, max_len, "%s",
+                      ui_chedit_ch.name[0] != '\0' ? ui_chedit_ch.name : "<None>");
+            break;
+        case CHEDIT_F_MODE:
+            sniprintf(buf, max_len, "%s", _ui_cheditModeLong(ui_chedit_ch.mode));
+            break;
+        case CHEDIT_F_RX_FREQ:
+            if (cheditUi->edit_mode && cheditUi->chedit_row == index) {
+                _ui_freqTyped(buf, cheditUi);
+            } else {
+                uint32_t hz = ui_chedit_ch.rx_frequency;
+                sniprintf(buf, max_len, "%lu.%05lu",
+                          (unsigned long)(hz / 1000000U),
+                          (unsigned long)(hz % 1000000U / 10U));
+            }
+            break;
+        case CHEDIT_F_TX_FREQ:
+            if (cheditUi->edit_mode && cheditUi->chedit_row == index) {
+                _ui_freqTyped(buf, cheditUi);
+            } else {
+                uint32_t hz = ui_chedit_ch.tx_frequency;
+                sniprintf(buf, max_len, "%lu.%05lu",
+                          (unsigned long)(hz / 1000000U),
+                          (unsigned long)(hz % 1000000U / 10U));
+            }
+            break;
+        case CHEDIT_F_WIDTH:
+            sniprintf(buf, max_len, "%s",
+                      (ui_chedit_ch.bandwidth == BW_25) ? "25 kHz" : "12.5 kHz");
+            break;
+        case CHEDIT_F_POWER: {
+            uint32_t p = ui_chedit_ch.power;
+            sniprintf(buf, max_len, "%lu.%lu W",
+                      (unsigned long)(p / 1000U),
+                      (unsigned long)(p % 1000U / 100U));
+            break;
+        }
+        case CHEDIT_F_RX_ONLY:
+            sniprintf(buf, max_len, "%s", ui_chedit_ch.rx_only ? "Yes" : "No");
+            break;
+        case CHEDIT_F_FM_RX_TONE:
+            if (!ui_chedit_ch.fm.rxToneEn)
+                sniprintf(buf, max_len, "Off");
+            else
+                _ui_toneName(buf, max_len, ui_chedit_ch.fm.rxTone,
+                             ui_chedit_ch.rxDcs, ui_chedit_ch.rxDcsInv);
+            break;
+        case CHEDIT_F_FM_TX_TONE:
+            if (!ui_chedit_ch.fm.txToneEn)
+                sniprintf(buf, max_len, "Off");
+            else
+                _ui_toneName(buf, max_len, ui_chedit_ch.fm.txTone,
+                             ui_chedit_ch.txDcs, ui_chedit_ch.txDcsInv);
+            break;
+        case CHEDIT_F_DMR_CC:
+            sniprintf(buf, max_len, "%u", (unsigned)ui_chedit_ch.dmr.rxColorCode);
+            break;
+        case CHEDIT_F_DMR_SLOT:
+            sniprintf(buf, max_len, "TS%u",
+                      (unsigned)(ui_chedit_ch.dmr.dmr_timeslot == 2 ? 2 : 1));
+            break;
+        case CHEDIT_F_P25_NAC: {
+            uint16_t nac = ui_chedit_ch.p25.rxNac;
+            if (nac == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%03X", (unsigned)((nac - 1U) & 0x0FFFU));
+            break;
+        }
+        case CHEDIT_F_YSF_DGID:
+            if (ui_chedit_ch.ysf.rxDgId == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%02u",
+                          (unsigned)ui_chedit_ch.ysf.rxDgId);
+            break;
+        case CHEDIT_F_M17_CAN:
+            sniprintf(buf, max_len, "%u", (unsigned)ui_chedit_ch.m17.rxCan);
+            break;
+        case CHEDIT_F_SAVE:
+            buf[0] = '\0';
+            break;
+        default:
+            return -1;
+    }
+    return 0;
+}
+
+void _ui_drawCheditForm(ui_state_t *ui_state)
+{
+    cheditUi = ui_state;
+    gfx_clearScreen();
+    if (ui_state->chedit_naming) {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "Name M%u",
+                  (unsigned)(ui_state->chedit_slot + 1));
+        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
+        uint16_t rect_height = (CONFIG_SCREEN_HEIGHT
+                                - (layout.top_h + layout.bottom_h)) / 2;
+        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
+                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
+        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
+        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.menu_font,
+                      TEXT_ALIGN_CENTER, color_white, ui_state->new_name);
+        return;
+    }
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "Edit M%u", (unsigned)(ui_state->chedit_slot + 1));
+    _ui_drawMenuListValue(ui_state, ui_state->chedit_row,
+                          _ui_cheditFormEntry, _ui_cheditFormValue);
+}
+#endif
+
 void _ui_drawSettingsReset2Defaults(ui_state_t* ui_state)
 {
     (void) ui_state;
@@ -2687,6 +3121,9 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
 #ifdef CONFIG_YSF_TX
     tx = tx || (ch->mode == OPMODE_YSF);
 #endif
+#ifdef CONFIG_DSTAR_TX
+    tx = tx || (ch->mode == OPMODE_DSTAR);
+#endif
     // 4: the width in FM, the timeslot shown in DMR
     bool dmr = (ch->mode == OPMODE_DMR);
     const char *key4 = "width";
@@ -2737,6 +3174,9 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
 #endif
 #ifdef CONFIG_YSF
         case OPMODE_YSF:   mode = "YSF";   break;
+#endif
+#ifdef CONFIG_DSTAR
+        case OPMODE_DSTAR: mode = "D-STAR"; break;
 #endif
 #ifdef CONFIG_M17
         case OPMODE_M17:   mode = "M17";   break;
@@ -2920,6 +3360,11 @@ bool _ui_drawMacroMenu(ui_state_t* ui_state)
 #ifdef CONFIG_YSF
         case OPMODE_YSF:
             gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "          YSF");
+            break;
+#endif
+#ifdef CONFIG_DSTAR
+        case OPMODE_DSTAR:
+            gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "       D-STAR");
             break;
 #endif
 #ifdef CONFIG_M17

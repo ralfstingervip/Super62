@@ -137,6 +137,13 @@ void radio_fastCopyTone(uint32_t hz);
  */
 bool radio_fastCopyToneResult(uint16_t *tone);
 
+/**
+ * Non-disruptive readout of the currently received FM CTCSS/DCS tone
+ * directly from the RF chip while RX is already open (no retune).
+ * @return 0 if no tone detected, CTCSS in tenths of Hz, or RTX_TONE_DCS | code.
+ */
+uint16_t radio_readRxTone(void);
+
 /** Stop the scanners. Reception is set up again with radio_enableRx(). */
 void radio_fastCopyStop();
 #endif

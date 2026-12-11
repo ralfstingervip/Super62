@@ -29,7 +29,9 @@ extern "C" {
  */
 
 #define REPLAY_RATE 8000
+#ifndef REPLAY_SECONDS
 #define REPLAY_SECONDS 30
+#endif
 #define REPLAY_SAMPLES (REPLAY_RATE * REPLAY_SECONDS)
 /** No sound for this long: the next sound is a new transmission, ms */
 #define REPLAY_GAP_MS 700

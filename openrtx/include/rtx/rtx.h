@@ -77,8 +77,9 @@ enum opmode
     OPMODE_TETRA = 4,       /**< TETRA (receive)    */
     OPMODE_NXDN = 5,        /**< NXDN48 (receive)   */
     OPMODE_APRS = 6,        /**< APRS (core/aprs.h): never a channel's mode */
-    OPMODE_P25  = 7,        /**< P25 Phase 1 (receive) */
-    OPMODE_YSF  = 8         /**< Yaesu System Fusion (receive) */
+    OPMODE_P25  = 7,        /**< P25 Phase 1 (receive/transmit) */
+    OPMODE_YSF  = 8,        /**< Yaesu System Fusion (receive/transmit) */
+    OPMODE_DSTAR = 9        /**< D-STAR DV (receive/transmit) */
 };
 
 /**

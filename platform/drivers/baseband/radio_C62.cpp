@@ -160,13 +160,14 @@ static bool flatFieldsApplied;
 
 /**
  * Digital modes receive through the flat, wide M17 audio path: M17,
- * TETRA, DMR, NXDN, P25 and YSF.
+ * TETRA, DMR, NXDN, P25, YSF and D-STAR.
  */
 static bool flatMode(enum opmode mode)
 {
     return (mode == OPMODE_M17) || (mode == OPMODE_TETRA)
         || (mode == OPMODE_DMR) || (mode == OPMODE_NXDN)
-        || (mode == OPMODE_P25) || (mode == OPMODE_YSF);
+        || (mode == OPMODE_P25) || (mode == OPMODE_YSF)
+        || (mode == OPMODE_DSTAR);
 }
 
 /**
@@ -407,6 +408,10 @@ void radio_enableTx()
     if (radioMode == OPMODE_YSF)
         return;
 #endif
+#ifndef CONFIG_DSTAR_TX
+    if (radioMode == OPMODE_DSTAR)
+        return;
+#endif
 #ifdef CONFIG_APRS
     /* APRS transmits on amateur 2 m and 70 cm bands only (belt-and-suspenders
      * hardware guard alongside OpMode_APRS and core/aprs) */
@@ -490,14 +495,14 @@ void radio_disableRtx()
 void radio_updateConfiguration()
 {
     /*
-     * TETRA, P25 and YSF receive: the frequency is the only setting that
-     * matters (fixed flat audio path, no tones), and trunk/call following
+     * TETRA, P25, YSF and D-STAR receive: the frequency is the only setting
+     * that matters (fixed flat audio path, no tones), and trunk/call following
      * retunes within a timeslot/grant. On the same LNA, set the synthesizer
      * alone, without the LNA switching and settling delay of radio_enableRx().
      */
     if (radioStatus == RX
         && (radioMode == OPMODE_TETRA || radioMode == OPMODE_P25
-            || radioMode == OPMODE_YSF)
+            || radioMode == OPMODE_YSF || radioMode == OPMODE_DSTAR)
         && vhfLna(config->rxFrequency) == rxVhf) {
         bk4819_set_freq(&c62_bk4819, config->rxFrequency + rxOffset);
         return;
@@ -595,7 +600,7 @@ void radio_fastCopyTone(uint32_t hz)
     bk4819_rx_on(&c62_bk4819);
 }
 
-bool radio_fastCopyToneResult(uint16_t *tone)
+static bool decodeRxTone(uint16_t *tone)
 {
     uint16_t high = BK4819_readReg(&c62_bk4819, BK4819_REG_69);
     if ((high & 0x8000) == 0) {
@@ -616,6 +621,20 @@ bool radio_fastCopyToneResult(uint16_t *tone)
         return true;
     }
     return false;
+}
+
+bool radio_fastCopyToneResult(uint16_t *tone)
+{
+    return decodeRxTone(tone);
+}
+
+uint16_t radio_readRxTone(void)
+{
+    if (radioStatus != RX || flatMode(radioMode))
+        return 0;
+
+    uint16_t tone = 0;
+    return decodeRxTone(&tone) ? tone : 0;
 }
 
 void radio_fastCopyStop()

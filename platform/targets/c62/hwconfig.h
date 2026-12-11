@@ -74,8 +74,9 @@ extern "C" {
 #define CONFIG_SETTINGS_NR_GAP
 /* Broadcast FM radio, 87.5-108 MHz, on the BK1080 (Menu > FM radio) */
 #define CONFIG_BCAST_FM
-/* Instant replay of what was received, FM and TETRA (P2), 30 s in PSRAM */
+/* Instant replay of what was received, FM and digital (P2), 15 s in PSRAM */
 #define CONFIG_REPLAY
+#define REPLAY_SECONDS 15
 #define CONFIG_REPLAY_SECTION ".psram_section"
 /* DTMF from the keypad while transmitting in FM */
 #define CONFIG_DTMF
@@ -95,6 +96,7 @@ extern "C" {
 #define CONFIG_DMR_SECTION ".psram_section"
 #define CONFIG_P25_SECTION ".psram_section"
 #define CONFIG_YSF_SECTION ".psram_section"
+#define CONFIG_DSTAR_SECTION ".psram_section"
 /* The screen's drawing calls for the PC link (graphics.c), in PSRAM */
 #define CONFIG_GFX_DISPLAY_LIST
 #define CONFIG_GFX_DL_SECTION ".psram_section"

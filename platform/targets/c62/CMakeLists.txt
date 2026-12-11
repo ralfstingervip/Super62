@@ -102,7 +102,7 @@ option(C62_TETRA_LOG "TETRA receive log over UART" ON)
 #   The computer can change the mode too: its commands come in on the PTT
 #   pad, which stays the PTT while the button is pressed.
 option(C62_PCLINK "Speaker audio and call status to a PC over the cable" ON)
-set(C62_TETRA_LOG_HISTORY 262144 CACHE STRING
+set(C62_TETRA_LOG_HISTORY 65536 CACHE STRING
     "TETRA log kept in PSRAM, bytes")
 # C62_DMR: DMR receive mode ("D" after T under key 5): who calls whom on each
 #   timeslot, from the link control (openrtx/include/protocols/DMR/
@@ -157,6 +157,10 @@ option(C62_YSF "YSF receive mode" ON)
 #   (lib/mbelib-neo/README.OpenRTX). Needs C62_YSF.
 option(C62_YSF_VOICE "YSF AMBE/IMBE speech, with mbelib-neo" OFF)
 option(C62_YSF_TX "YSF DN transmit" OFF)
+# C62_DSTAR: D-STAR DV 4800 baud GMSK receive mode ("S" after Y under key 5).
+option(C62_DSTAR "D-STAR DV receive mode" ON)
+option(C62_DSTAR_VOICE "D-STAR AMBE 3600x2400 speech, with mbelib-neo" OFF)
+option(C62_DSTAR_TX "D-STAR DV transmit" OFF)
 set(C62_DMR_TX_SRC 37271 CACHE STRING "DMR transmit test: this radio's ID")
 set(C62_DMR_TX_TG 37270 CACHE STRING "DMR transmit test: talkgroup called")
 set(C62_REG43_SWEEP_MS 1400 CACHE STRING "REG_43 sweep dwell time, ms")
@@ -355,7 +359,7 @@ if(C62_DMR)
 endif()
 
 if((C62_DMR AND C62_DMR_TX) OR (C62_P25 AND C62_P25_TX)
-   OR (C62_YSF AND C62_YSF_TX))
+   OR (C62_YSF AND C62_YSF_TX) OR (C62_DSTAR AND C62_DSTAR_TX))
   target_sources(app PRIVATE
     ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTxVoice.c)
 endif()
@@ -403,8 +407,27 @@ if(C62_YSF)
   endif()
 endif()
 
+if(C62_DSTAR)
+  target_sources(app PRIVATE
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DSTAR/DstarFec.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DSTAR/DstarDemod.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DSTAR/DstarLink.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DSTAR/DstarStatus.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DSTAR/DstarSpeech.c
+    ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_DSTAR.cpp)
+  target_compile_definitions(app PRIVATE CONFIG_DSTAR)
+  if(C62_DSTAR_VOICE)
+    target_compile_definitions(app PRIVATE CONFIG_DSTAR_VOICE)
+  endif()
+  if(C62_DSTAR_TX)
+    target_sources(app PRIVATE
+      ${OPENRTX_ROOT}/openrtx/src/protocols/DSTAR/DstarTx.c)
+    target_compile_definitions(app PRIVATE CONFIG_DSTAR_TX)
+  endif()
+endif()
+
 if((C62_DMR AND C62_DMR_VOICE) OR (C62_P25 AND C62_P25_VOICE)
-   OR (C62_YSF AND C62_YSF_VOICE))
+   OR (C62_YSF AND C62_YSF_VOICE) OR (C62_DSTAR AND C62_DSTAR_VOICE))
   # mbelib-neo's AMBE+2 and IMBE decoders and the FFT they use
   # (lib/mbelib-neo/README.OpenRTX): built for speed, their allocations,
   # DCT caches, and shared speech buffers in PSRAM/DTCM
@@ -419,6 +442,7 @@ if((C62_DMR AND C62_DMR_VOICE) OR (C62_P25 AND C62_P25_VOICE)
       ${MBELIB_NEO}/src/core/mbe_cpu.c
       ${MBELIB_NEO}/src/ambe/ambe3600x2450.c
       ${MBELIB_NEO}/src/ambe/ambe3600x2400.c
+      ${MBELIB_NEO}/src/ambe/dstar_frame.c
       ${MBELIB_NEO}/src/ambe/ambe_common.c
       ${MBELIB_NEO}/src/ecc/ecc.c
       ${MBELIB_NEO}/src/ecc/ecc_const.c
@@ -433,7 +457,8 @@ if((C62_DMR AND C62_DMR_VOICE) OR (C62_P25 AND C62_P25_VOICE)
   set(C62_ANY_TX_VOICE OFF)
   if((C62_DMR AND C62_DMR_VOICE AND C62_DMR_TX)
      OR (C62_YSF AND C62_YSF_VOICE AND C62_YSF_TX)
-     OR (C62_P25 AND C62_P25_VOICE AND C62_P25_TX))
+     OR (C62_P25 AND C62_P25_VOICE AND C62_P25_TX)
+     OR (C62_DSTAR AND C62_DSTAR_VOICE AND C62_DSTAR_TX))
     set(C62_ANY_TX_VOICE ON)
     list(APPEND MBELIB_SOURCES
         ${MBELIB_NEO}/src/ambe/ambe3600x2450_enc.c
@@ -497,6 +522,9 @@ if((C62_DMR AND C62_DMR_VOICE) OR (C62_P25 AND C62_P25_VOICE)
     if(C62_P25 AND C62_P25_VOICE AND C62_P25_TX)
       target_compile_definitions(app PRIVATE CONFIG_P25_TX_VOICE)
     endif()
+    if(C62_DSTAR AND C62_DSTAR_VOICE AND C62_DSTAR_TX)
+      target_compile_definitions(app PRIVATE CONFIG_DSTAR_TX_VOICE)
+    endif()
   endif()
 endif()
 
@@ -528,6 +556,7 @@ message(STATUS "C62: wide RX ${C62_WIDE_RX}, DMR ${C62_DMR} "
                "(tx ${C62_NXDN_TX}), P25 ${C62_P25} "
                "(trunk ${C62_P25_TRUNK}, voice ${C62_P25_VOICE}, tx ${C62_P25_TX}), "
                "YSF ${C62_YSF} (voice ${C62_YSF_VOICE}, tx ${C62_YSF_TX}), "
+               "DSTAR ${C62_DSTAR} (voice ${C62_DSTAR_VOICE}, tx ${C62_DSTAR_TX}), "
                "TETRA ${C62_TETRA} "
                "(speech ${C62_TETRA_SPEECH}, follow ${C62_TETRA_FOLLOW}, "
                "roam ${C62_TETRA_ROAM}), REG_43 sweep ${C62_REG43_SWEEP}, "

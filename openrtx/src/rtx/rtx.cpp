@@ -28,6 +28,9 @@
 #ifdef CONFIG_YSF
 #include "rtx/OpMode_YSF.hpp"
 #endif
+#ifdef CONFIG_DSTAR
+#include "rtx/OpMode_DSTAR.hpp"
+#endif
 
 static pthread_mutex_t   *cfgMutex;     // Mutex for incoming config messages
 static const rtxStatus_t *newCnf;       // Pointer for incoming config messages
@@ -58,6 +61,9 @@ static OpMode_P25 p25Mode;              // P25 receive mode handler
 #endif
 #ifdef CONFIG_YSF
 static OpMode_YSF ysfMode;              // YSF receive mode handler
+#endif
+#ifdef CONFIG_DSTAR
+static OpMode_DSTAR dstarMode;          // D-STAR mode handler
 #endif
 
 
@@ -199,6 +205,9 @@ void rtx_task()
                 #endif
                 #ifdef CONFIG_YSF
                 case OPMODE_YSF:   currMode = &ysfMode;   break;
+                #endif
+                #ifdef CONFIG_DSTAR
+                case OPMODE_DSTAR: currMode = &dstarMode; break;
                 #endif
                 default:   currMode = &noMode;
             }

@@ -44,11 +44,16 @@ struct edit {
     uint8_t pad;
 } __attribute__((packed));
 
-static struct {
+struct cheditsStore {
     uint16_t magic;
     uint16_t count;
     struct edit edits[CHEDITS_MAX];
-} __attribute__((packed)) record;
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct cheditsStore) <= 254,
+               "cheditsStore exceeds eeep 254-byte record limit");
+
+static struct cheditsStore record;
 
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static bool dirty;          /* The edits changed since stored */
@@ -74,7 +79,8 @@ static struct edit *find(uint16_t index, uint32_t rxHz)
 static bool differs(const channel_t *a, const channel_t *b)
 {
     if (a->mode == OPMODE_P25 || b->mode == OPMODE_P25
-        || a->mode == OPMODE_YSF || b->mode == OPMODE_YSF)
+        || a->mode == OPMODE_YSF || b->mode == OPMODE_YSF
+        || a->mode == OPMODE_DSTAR || b->mode == OPMODE_DSTAR)
         return false;
     return a->bandwidth != b->bandwidth || a->power != b->power
         || a->fm.rxToneEn != b->fm.rxToneEn || a->fm.rxTone != b->fm.rxTone
@@ -97,7 +103,8 @@ void chedits_init(void)
 
 void chedits_apply(uint16_t index, channel_t *ch)
 {
-    if (ch->mode == OPMODE_P25 || ch->mode == OPMODE_YSF)
+    if (ch->mode == OPMODE_P25 || ch->mode == OPMODE_YSF
+        || ch->mode == OPMODE_DSTAR)
         return;
 
     pthread_mutex_lock(&mutex);
@@ -120,7 +127,8 @@ void chedits_apply(uint16_t index, channel_t *ch)
 void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
 {
     if (base->mode == OPMODE_P25 || ch->mode == OPMODE_P25
-        || base->mode == OPMODE_YSF || ch->mode == OPMODE_YSF)
+        || base->mode == OPMODE_YSF || ch->mode == OPMODE_YSF
+        || base->mode == OPMODE_DSTAR || ch->mode == OPMODE_DSTAR)
         return;
 
     pthread_mutex_lock(&mutex);

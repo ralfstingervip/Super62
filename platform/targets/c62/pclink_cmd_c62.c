@@ -493,7 +493,7 @@ const char *pclink_aprsTxResult(uint32_t *lines)
 static void execute(char *cmd)
 {
     /* The status's mode letters, by OPMODE_ value (space at 6 = APRS) */
-    static const char modes[] = "?FDMTN PY";
+    static const char modes[] = "?FDMTN PYS";
 
     if ((cmd[0] == 'm') && (cmd[1] == ' ') && (cmd[2] != '\0')
         && (cmd[2] != ' ') && (cmd[3] == '\0')) {

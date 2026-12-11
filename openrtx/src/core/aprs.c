@@ -5,6 +5,7 @@
  */
 
 #include <pthread.h>
+#include <stdio.h>
 #include <string.h>
 #include "hwconfig.h"
 #include "core/aprs.h"
@@ -246,6 +247,126 @@ bool aprs_txQueue(const uint8_t *frame, size_t len)
     pthread_mutex_unlock(&mutex);
 
     return ok;
+}
+
+static const char *const beaconMsgs[APRS_BEACON_MSG_COUNT] = {
+    "Ultra 62 handheld",
+    "QRV on 145.175 / FM",
+    "Monitoring APRS",
+    "Portable / SOTA",
+    "Mobile",
+    "Testing Ultra 62",
+};
+
+static const uint32_t beaconIntervalsMs[APRS_BEACON_INTERVAL_COUNT] = {
+    0U,
+    60000U,
+    300000U,
+    600000U,
+    900000U,
+};
+
+static const char *const beaconIntervalNames[APRS_BEACON_INTERVAL_COUNT] = {
+    "Off",
+    "1 min",
+    "5 min",
+    "10 min",
+    "15 min",
+};
+
+const char *aprs_beaconMsgName(uint8_t idx)
+{
+    if (idx >= APRS_BEACON_MSG_COUNT)
+        idx = 0;
+    return beaconMsgs[idx];
+}
+
+uint32_t aprs_beaconIntervalMs(uint8_t idx)
+{
+    if (idx >= APRS_BEACON_INTERVAL_COUNT)
+        return 0U;
+    return beaconIntervalsMs[idx];
+}
+
+const char *aprs_beaconIntervalName(uint8_t idx)
+{
+    if (idx >= APRS_BEACON_INTERVAL_COUNT)
+        idx = 0;
+    return beaconIntervalNames[idx];
+}
+
+static bool validBeaconCallsign(const char *s)
+{
+    if (s == NULL)
+        return false;
+
+    size_t len = strlen(s);
+    while (len > 0 && s[len - 1] == ' ')
+        len--;
+    if (len == 0 || s[0] == ' ')
+        return false;
+
+    static const char def[] = "N0CALL";
+    if (len == 6) {
+        bool match = true;
+        for (size_t i = 0; i < 6; i++) {
+            char c = s[i];
+            if (c >= 'a' && c <= 'z')
+                c = (char)(c - 'a' + 'A');
+            if (c != def[i]) {
+                match = false;
+                break;
+            }
+        }
+        if (match)
+            return false;
+    }
+
+    return true;
+}
+
+enum aprsTxResult aprs_sendBeacon(const char *callsign, uint8_t ssid,
+                                  uint8_t msgIdx, int32_t latE4,
+                                  int32_t lonE4)
+{
+    if (!aprs_requested())
+        return APRS_TX_OFF;
+    if (!validBeaconCallsign(callsign))
+        return APRS_TX_BAD;
+    if ((latE4 < -900000) || (latE4 > 900000)
+        || (lonE4 < -1800000) || (lonE4 > 1800000))
+        return APRS_TX_BAD;
+    if (!aprs_txAllowed(aprs_frequency()))
+        return APRS_TX_BAND;
+
+    const char *msg = aprs_beaconMsgName(msgIdx);
+    char info[96];
+    if (latE4 != 0 || lonE4 != 0) {
+        uint32_t absLat = (latE4 < 0) ? (uint32_t)(-latE4) : (uint32_t)latE4;
+        uint32_t absLon = (lonE4 < 0) ? (uint32_t)(-lonE4) : (uint32_t)lonE4;
+        uint32_t latD = absLat / 10000U;
+        uint32_t latHmin = ((absLat % 10000U) * 6U + 5U) / 10U;
+        uint32_t lonD = absLon / 10000U;
+        uint32_t lonHmin = ((absLon % 10000U) * 6U + 5U) / 10U;
+        snprintf(info, sizeof(info), "!%02u%02u.%02u%c/%03u%02u.%02u%c[%s",
+                 (unsigned)latD, (unsigned)(latHmin / 100U),
+                 (unsigned)(latHmin % 100U), (latE4 < 0) ? 'S' : 'N',
+                 (unsigned)lonD, (unsigned)(lonHmin / 100U),
+                 (unsigned)(lonHmin % 100U), (lonE4 < 0) ? 'W' : 'E', msg);
+    } else {
+        snprintf(info, sizeof(info), ">%s", msg);
+    }
+
+    uint8_t frame[AX25_MAX_FRAME];
+    size_t len = ax25_encodeUi("APU062", 0, callsign, ssid, "WIDE1", 1, info,
+                               frame, sizeof(frame));
+    if (len == 0)
+        return APRS_TX_BAD;
+
+    if (!aprs_txQueue(frame, len))
+        return aprs_requested() ? APRS_TX_FULL : APRS_TX_OFF;
+
+    return APRS_TX_OK;
 }
 
 size_t aprs_txNext(uint8_t *buf, size_t bufSize)
