@@ -4,14 +4,15 @@
  - SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# Ultra 62 First-Flash Checklist
+# Ultra 62 v2.0 First-Flash Checklist
 
-A practical walk-through to verify your Retevis C62 after flashing **Ultra 62**
-for the first time.
+A practical walk-through to verify your Retevis C62 after flashing **Ultra 62
+v2.0** for the first time.
 
-Flash with either the **[One-Click Web Flasher](https://ralfstingervip.github.io/Ultra62/)**
-(Chrome/Edge) or `cskburn` ([FLASHING.md](FLASHING.md)). For `cskburn` commands
-below, replace `/dev/ttyUSB0` with your port (`/dev/cu.…` on macOS, `COMx` with
+Flash with either the **[Ultra 62 Browser Suite](https://ralfstingervip.github.io/Ultra62/)**
+(Chrome/Edge: `#flash`, `#channels`, `#monitor`) or `cskburn`
+([FLASHING.md](FLASHING.md)). For `cskburn` commands below, replace
+`/dev/ttyUSB0` with your port (`/dev/cu.…` on macOS, `COMx` with
 `.\cskburn.exe` on Windows).
 
 Keys in this checklist use OpenRTX names: **Green** = Enter / Menu, **Red** =
@@ -20,19 +21,25 @@ below PTT, **P1** = Torch, **P2** = Instant Replay.
 
 ## 0. Backup & Flash
 
-- [ ] **Back up the radio's 4 MB flash first** (Web Flasher **Backup Flash** or
+- [ ] **Back up the radio's 4 MB flash first** (**Flash Radio** tab → **Backup
+      Flash**, or
       `cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --read 0x0:0x400000:backup.bin`).
 - [ ] Confirm `backup.bin` is exactly `4,194,304` bytes and save a copy off
       your computer.
 - [ ] Flash `dsp_firmware.bin` at `0x100000` and `ultra62-full.bin` (or
-      `ultra62-novoice.bin`) at `0x000000` via the Web Flasher or `cskburn`.
-- [ ] *(Optional)* Build and flash your channel list at `0x2c0000`:
+      `ultra62-novoice.bin`) at `0x000000` via **Flash Radio (`#flash`)** or
+      `cskburn`.
+- [ ] *(Optional)* Build and flash your multi-mode channel list at `0x2C0000`
+      using the **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)**
+      tab in one click, or via CLI:
 
       python3 Ultra62/scripts/chlist.py my_channels.h -o channels.bin
       python3 Ultra62/scripts/chlist.py --show channels.bin
       cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all 0x2c0000 channels.bin
 
-- [ ] *(Optional)* Watch the live serial log while testing:
+- [ ] *(Optional)* Open **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Ultra62/#monitor)**
+      in normal power-on mode for live 160×128 screen mirror, speaker audio,
+      virtual keypad, and call/APRS log — or capture the serial log via CLI:
 
       python3 Ultra62/scripts/c62_log.py -p /dev/ttyUSB0 -o first_flash.log
 
@@ -57,9 +64,9 @@ at `0x000000`. Never press PTT while flashing.
       5+ seconds, power off and back on — the brightness and mode/frequency are
       restored.
 - [ ] **Mode cycle**: hold **Side key + 5** (or long-press **5**) cycles
-      through `FM → M17 → T (TETRA) → D (DMR) → N (NXDN) → P (P25) → Y (YSF)`.
+      through `FM → M17 → T (TETRA) → D (DMR) → N (NXDN) → P (P25) → Y (YSF) → S (D-STAR)`.
 
-## 2. FM, Broadcast Radio, Replay & Band Scope
+## 2. FM, Dual-Watch, Range Scan, Channel Editor, Replay & Band Scope
 
 - [ ] **FM RX**: tune a local FM channel or repeater; squelch opens cleanly
       (green frequency / `Receiving S…`), signal meter moves with yellow
@@ -69,31 +76,45 @@ at `0x000000`. Never press PTT while flashing.
       configured in **Settings > FM**).
 - [ ] **Fast Copy**: long-press **\*** in FM while keying a nearby radio —
       frequency and CTCSS/DCS tone appear; **Green** copies to VFO.
+- [ ] **Dual-Watch**: open **Menu > Dual watch**, set a priority frequency, and
+      toggle **On** — verify the `DW` badge on FM and `DW RX` hold when the
+      priority frequency becomes active.
+- [ ] **Custom Range Scanner**: open **Menu > Range scan**, set **Lower**,
+      **Upper**, and **Step**, then pick **Start** — verify scanning with live
+      **CTCSS / DCS tone readout**, **Up / Down** skip, and **Green** (`Enter`)
+      to tune the VFO.
+- [ ] **On-Radio Channel Editor**: open **Menu > Channel edit** — create, edit,
+      jump to, or delete a channel in `M1–M200` (supports all 8 modes, RX/TX
+      freq, bandwidth, power, tones, DMR CC/Slot, P25 NAC, YSF DG-ID, M17 CAN).
 - [ ] **Scan**: with squelch above Off, long-press **0** to scan memory
       channels or VFO band.
 - [ ] **Instant Replay**: after receiving any transmission, press **P2** — the
-      last transmission replays (`Replay 1/N` at the top).
+      last 15 s of audio replays (`Replay 1/N` at the top).
 - [ ] **Broadcast FM Radio**: **Menu > FM radio** tunes 87.5–108 MHz (hold
       **Up/Down** to seek).
 - [ ] **Band Scope (works from any mode)**:
   - Open **Menu > Band scope**, set **Center**, **Bandwidth**, and **Step**,
-    then select **Start** (works from FM, P25, YSF, DMR, TETRA, NXDN, or M17 —
-    and restores your previous mode on exit). Or press **Side key + 0** in FM.
+    then select **Start** (works from FM, P25, YSF, D-STAR, DMR, TETRA, NXDN,
+    or M17 — and restores your previous mode on exit). Or press **Side key + 0**
+    in FM.
   - Bars and 16-color waterfall sweep across the span; **Up / Down** move the
     listen cursor; **\*** / **#** zoom in/out; **Green** tunes the VFO to the
     cursor.
   - At squelch `0–6` the top line shows `SQx MUTE` (silent sweep); at squelch
     `7+` a signal at the cursor opens live audio with a green `RX` indicator.
 
-## 3. APRS (1200 baud AFSK / AX.25)
+## 3. APRS (1200 baud AFSK / AX.25 + Standalone Beacons)
 
 - [ ] Open **Menu > APRS**, choose a regional **Preset** (or **Custom**
-      frequency), and select **Start**.
+      frequency), configure **SSID**, **Message** (6 canned messages), and
+      **Auto Bcn** (`Off / 1 / 5 / 10 / 15 min`), then select **Start**.
 - [ ] Verify the live AF level (`AF rms% pk peak%`) shows while listening and
       does not change with the volume knob.
 - [ ] On an active APRS frequency, decoded packets populate the heard list
       (callsign, age, packet type); press **Green** to inspect decoded position,
       Mic-E, message, or telemetry details.
+- [ ] **On-radio beacon** *(licensed amateur VHF/UHF frequencies only)*: press
+      **#** on the APRS monitor screen to fire an immediate beacon without a PC.
 - [ ] *(Optional PC KISS bridge)* Connect the programming cable and run:
 
       python3 Ultra62/scripts/c62_kiss.py --port /dev/ttyUSB0 --monitor
@@ -128,7 +149,18 @@ at `0x000000`. Never press PTT while flashing.
       frequencies only)*: configure TX DG-ID, Callsign, Radio ID, and Power in
       **Settings > YSF** and key PTT.
 
-## 6. DMR (`D` mode), TETRA (`T` mode) & NXDN48 (`N` mode)
+## 6. D-STAR DV (`S` mode)
+
+- [ ] Switch to **S** mode (**Side key + 5**).
+- [ ] **D-STAR RX**: tune a D-STAR repeater or hotspot — verify 4800 baud GMSK
+      sync, AMBE 3600×2400 voice (`ultra62-full.bin`), callsign display, and
+      late-entry Data Sync + slow-data header / 20-char text recovery.
+- [ ] **D-STAR keys**: **0** opens recent calls, **Red** skips current call.
+- [ ] **D-STAR TX** *(in `ultra62-full.bin` / `C62_DSTAR_TX=ON`, licensed
+      frequencies only)*: configure **UR**, **RPT1**, **RPT2**, and **Power**
+      in **Settings > D-STAR** and key PTT.
+
+## 7. DMR (`D` mode), TETRA (`T` mode) & NXDN48 (`N` mode)
 
 - [ ] **DMR (`D`)**: tune a DMR repeater output or hotspot — verify colour code,
       timeslot, talkgroup/radio ID, and voice (`ultra62-full.bin`). **#**
@@ -141,17 +173,20 @@ at `0x000000`. Never press PTT while flashing.
       in **Settings > TETRA**).
 - [ ] **NXDN48 (`N`)**: tune a conventional or NEXEDGE Type-C trunked channel —
       verify RAN, talkgroup/unit ID, call following, and voice
-      (`ultra62-full.bin`).
+      (`ultra62-full.bin`). For conventional NXDN48 TX (`ultra62-full.bin` /
+      `C62_NXDN_TX=ON`, licensed frequencies only), configure RAN, Talkgroup,
+      Unit ID, and Power in **Settings > NXDN** and key PTT.
 
 ## If Something Goes Wrong
 
 - **Red item in Self test:** note the exact value (`Radio chip no answer`,
   `FM chip ID`, `DSP error`, `PSRAM bad`).
-- **`Channel list: none flashed` or `damaged`:** rebuild `channels.bin` with
-  this repo's `scripts/chlist.py` and flash at `0x2c0000`.
-- **No voice on DMR / P25 / YSF / NXDN:** make sure you flashed
+- **`Channel list: none flashed` or `damaged`:** rebuild `channels.bin` in the
+  Browser Channel Editor (`#channels`) or with `scripts/chlist.py` and flash at
+  `0x2C0000`.
+- **No voice on DMR / P25 / YSF / D-STAR / NXDN:** make sure you flashed
   `ultra62-full.bin` (or built with `C62_DMR_VOICE=ON`, `C62_P25_VOICE=ON`,
-  `C62_YSF_VOICE=ON`). `ultra62-novoice.bin` omits AMBE+2/IMBE voice codecs by
-  design.
+  `C62_YSF_VOICE=ON`, `C62_DSTAR_VOICE=ON`). `ultra62-novoice.bin` omits
+  AMBE/IMBE voice codecs by design.
 - **Need help:** capture a serial log with `scripts/c62_log.py` and open an
   issue at [github.com/ralfstingervip/Ultra62/issues](https://github.com/ralfstingervip/Ultra62/issues).
