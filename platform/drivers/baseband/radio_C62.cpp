@@ -57,9 +57,65 @@ static void set_tx_power(uint8_t power_percent)
 static const rtxStatus_t
     *config; // Pointer to data structure with radio configuration
 
-static enum opstatus radioStatus; // Current operating status
-static enum opmode radioMode;     // Current operating mode
+static volatile enum opstatus radioStatus; // Current operating status
+static volatile enum opmode radioMode;     // Current operating mode
 static bool rxVhf;                // RX on the VHF LNA, else UHF
+static bool tx1750Active;         // 1750 Hz tone burst active in FM TX
+static freq_t txLastFreq;         // TX parameters active in FM TX
+static uint32_t txLastPower;
+static uint8_t txLastBw;
+static uint8_t txLastToneEn;
+static uint16_t txLastTone;
+
+/**
+ * Convert a tone frequency in Hz to a BK4819 REG_71/REG_72 control word
+ * for the C62's 26 MHz XTAL (freq * 10.32444, rounded).
+ */
+static uint16_t bk4819ToneWord(uint16_t hz)
+{
+    return (uint16_t)(((uint32_t)hz * 1032444u + 50000u) / 100000u);
+}
+
+static void unmuteAfTx(void)
+{
+    uint16_t r50 = BK4819_readReg(&c62_bk4819, BK4819_REG_50);
+    if (r50 & 0x8000u)
+        BK4819_writeReg(&c62_bk4819, BK4819_REG_50, (uint16_t)(r50 & ~0x8000u));
+}
+
+static void writeTxTone(uint16_t hz)
+{
+    if (hz == 0) {
+        BK4819_writeReg(&c62_bk4819, BK4819_REG_70, 0);
+        return;
+    }
+
+    /* Ensure AF TX path is unmuted (REG_50<15> = 0) and program TONE1 */
+    unmuteAfTx();
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_71, bk4819ToneWord(hz));
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_70,
+                    BK4819_REG_70_MASK_ENABLE_TONE1
+                        | (66u << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN));
+}
+
+/**
+ * Enable or disable the 1750 Hz repeater tone burst while in FM TX.
+ * Mutes the mic ADC via REG_30<2> while keeping REG_50<15> (AF TX mute) clear.
+ */
+static void setTx1750(bool enable)
+{
+    tx1750Active = enable;
+    uint16_t r30 = BK4819_readReg(&c62_bk4819, BK4819_REG_30);
+    if (enable) {
+        BK4819_writeReg(&c62_bk4819, BK4819_REG_30,
+                        r30 & ~BK4819_REG30_MIC_ADC_ENABLE);
+        writeTxTone(1750);
+    } else {
+        writeTxTone(0);
+        BK4819_writeReg(&c62_bk4819, BK4819_REG_30,
+                        r30 | BK4819_REG30_MIC_ADC_ENABLE);
+    }
+}
 
 /*
  * Fine RX tuning offset, Hz, added to the channel frequency: for tests and
@@ -147,7 +203,7 @@ static const struct {
     { BK4819_REG_40, 0x1fff, 0x1582, 0x1582, 0x0000 },
     // TX: 4.5 kHz RF / 3.75 kHz weak-signal filter, 12.5 kHz channel.
     // RX: overwritten with c62_rx_reg43 by applyM17Fields()
-    { BK4819_REG_43, 0x7ffc, 0x7808, 0x7808, 0x0000 },
+    { BK4819_REG_43, 0xffff, 0x7808, 0x7808, 0x0000 },
     { BK4819_REG_47, 0x0002, 0x0002, 0x0000, 0x0002 }, // Bit 1
     // RX gain1 -6 dB, RX gain2 0x3f
     { BK4819_REG_48, 0x0ff0, 0x07f0, 0x0400, 0x03f0 },
@@ -319,7 +375,9 @@ static void setTone(uint16_t tone, bool transmit)
          * high 12 bits
          */
         BK4819_writeReg(&c62_bk4819, BK4819_REG_51,
-                        BK4819_REG51_TX_CTCDSS_ENABLE | BITV(51, 0));
+                        BK4819_REG51_TX_CTCDSS_ENABLE
+                            | BK4819_REG51_CTCDCSS_TX_GAIN1T(
+                                BK4819_CTCDCSS_TX_GAIN1));
         BK4819_writeReg(&c62_bk4819, BK4819_REG_07, 2775);
         BK4819_writeReg(&c62_bk4819, BK4819_REG_08, cw & 0xfff);
         BK4819_writeReg(&c62_bk4819, BK4819_REG_08,
@@ -390,6 +448,8 @@ void radio_enableRx()
         bk4819_SetFilterBandwidth(&c62_bk4819, config->bandwidth);
         if (config->rxToneEn)
             setTone(config->rxTone, false);
+        else
+            BK4819_writeReg(&c62_bk4819, BK4819_REG_51, 0);
     }
 
     bk4819_rx_on(&c62_bk4819);
@@ -432,6 +492,12 @@ void radio_enableTx()
         return;
 #endif
 
+    if (config->txFrequency < 136000000 || config->txFrequency > 600000000) {
+        if (radioStatus == TX)
+            radio_disableRtx();
+        return;
+    }
+
     gpioDev_clear(&c62_bk4819_gpio, GPIO_VHF_RX_LNA);
     gpioDev_clear(&c62_bk4819_gpio, GPIO_UHF_RX_LNA);
     gpioDev_clear(&c62_bk4819_gpio, GPIO_VHF_TX_PA);
@@ -441,15 +507,17 @@ void radio_enableTx()
     //Before enable TX path delay to allow hardware to settle
     delayMs(5);
 
-    if (config->txFrequency < 136000000 || config->txFrequency > 600000000)
-        return;
-
     bk4819_set_freq(&c62_bk4819, config->txFrequency);
 
     if (flatTx(radioMode))
         applyM17Fields(true);
     else if (config->txToneEn)
         setTone(config->txTone, true);
+    else
+        BK4819_writeReg(&c62_bk4819, BK4819_REG_51, 0);
+
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_70, 0);
+    unmuteAfTx();
 
     if (config->txFrequency < 174000000) {
         gpioDev_set(&c62_bk4819_gpio, GPIO_VHF_TX_PA);
@@ -471,10 +539,23 @@ void radio_enableTx()
 
     bk4819_tx_on(&c62_bk4819);
     radioStatus = TX;
+    txLastFreq = config->txFrequency;
+    txLastPower = config->txPower;
+    txLastBw = config->bandwidth;
+    txLastToneEn = config->txToneEn;
+    txLastTone = config->txTone;
+
+    if (!flatTx(radioMode) && config->toneEn)
+        setTx1750(true);
+    else
+        tx1750Active = false;
 }
 
 void radio_disableRtx()
 {
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_70, 0);
+    unmuteAfTx();
+    tx1750Active = false;
     bk4819_disable_ctdcss(&c62_bk4819);
 
     gpioDev_clear(&c62_bk4819_gpio, GPIO_VHF_RX_LNA);
@@ -522,10 +603,19 @@ void radio_updateConfiguration()
      * Still drop TX immediately if txDisable is asserted.
      */
     if (radioStatus == TX) {
-        if (config->txDisable == 1)
+        if (config->txDisable == 1) {
             radio_disableRtx();
-        else if (!flatTx(radioMode))
-            radio_enableTx();
+        } else if (!flatTx(radioMode)) {
+            bool rfChanged = (config->txFrequency != txLastFreq)
+                          || (config->txPower != txLastPower)
+                          || (config->bandwidth != txLastBw)
+                          || (config->txToneEn != txLastToneEn)
+                          || (config->txTone != txLastTone);
+            if (rfChanged)
+                radio_enableTx();
+            else if (config->toneEn != tx1750Active)
+                setTx1750(config->toneEn);
+        }
     }
 }
 
@@ -567,6 +657,7 @@ rssi_t radio_getRssi()
 
 void radio_fastCopyStart()
 {
+    radioStatus = OFF;
     /*
      * Front end on, both bands: with it off (as on the UV-K5), the C62 did
      * not hear a UV-K5 on high power right next to it. Readings of noise
@@ -608,17 +699,24 @@ static bool decodeRxTone(uint16_t *tone)
         uint32_t cw = (((uint32_t)high & 0xfff) << 12) | (low & 0xfff);
         bool inv = false;
         int code = dcsDecode(cw, &inv);
-        if (code < 0)
-            return false;
-        *tone = (uint16_t)(RTX_TONE_DCS | (inv ? RTX_TONE_DCS_INV : 0) | code);
-        return true;
+        if (code >= 0) {
+            *tone = (uint16_t)(RTX_TONE_DCS | (inv ? RTX_TONE_DCS_INV : 0)
+                               | code);
+            return true;
+        }
+        /* Non-DCS pattern (e.g. a CTCSS sine wave clocking REG_69): fall
+         * through to check REG_68 instead of aborting. */
     }
 
     uint16_t ctc = BK4819_readReg(&c62_bk4819, BK4819_REG_68);
     if ((ctc & 0x8000) == 0) {
-        /* Tenths of Hz */
-        *tone = (uint16_t)(((uint32_t)(ctc & 0x1fff) * 4843) / 10000);
-        return true;
+        /* Tenths of Hz (26 MHz XTAL: raw / 20.64888, rounded) */
+        uint16_t hz10 =
+            (uint16_t)(((uint32_t)(ctc & 0x1fff) * 4843u + 5000u) / 10000u);
+        if (hz10 >= 600u && hz10 <= 2600u) {
+            *tone = hz10;
+            return true;
+        }
     }
     return false;
 }
@@ -835,18 +933,7 @@ void radio_setTxTone(uint16_t hz)
     if (radioStatus != TX)
         return;
 
-    if (hz == 0) {
-        BK4819_writeReg(&c62_bk4819, BK4819_REG_70, 0);
-        return;
-    }
-
-    /* The tone generator, added to the modulation: REG_71 is the frequency
-     * in units of 0.0954 Hz, REG_70 its level */
-    BK4819_writeReg(&c62_bk4819, BK4819_REG_71,
-                    (uint16_t)(((uint32_t)hz * 1048576u + 50000u) / 100000u));
-    BK4819_writeReg(&c62_bk4819, BK4819_REG_70,
-                    BK4819_REG_70_MASK_ENABLE_TONE1
-                        | (66u << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN));
+    writeTxTone(hz);
 }
 
 #ifdef CONFIG_DTMF
@@ -855,20 +942,23 @@ void radio_setTxDtmf(uint16_t low, uint16_t high)
     if (radioStatus != TX)
         return;
 
+    uint16_t r30 = BK4819_readReg(&c62_bk4819, BK4819_REG_30);
     if (low == 0) {
         BK4819_writeReg(&c62_bk4819, BK4819_REG_70, 0);
-        /* Microphone back on */
-        BK4819_writeReg(&c62_bk4819, BK4819_REG_50, 0x3B20);
+        /* Microphone ADC back on, AF TX unmuted */
+        BK4819_writeReg(&c62_bk4819, BK4819_REG_30,
+                        r30 | BK4819_REG30_MIC_ADC_ENABLE);
+        unmuteAfTx();
         return;
     }
 
-    /* Both tone generators, in units of 0.0954 Hz, the microphone off as
-     * on the UV-K5 */
-    BK4819_writeReg(&c62_bk4819, BK4819_REG_50, 0xBB20);
-    BK4819_writeReg(&c62_bk4819, BK4819_REG_71,
-                    (uint16_t)(((uint32_t)low * 1048576u + 50000u) / 100000u));
-    BK4819_writeReg(&c62_bk4819, BK4819_REG_72,
-                    (uint16_t)(((uint32_t)high * 1048576u + 50000u) / 100000u));
+    /* Mute the mic ADC via REG_30<2> (not REG_50<15>, which mutes the tone
+     * generators too) and drive both tones for the 26 MHz XTAL */
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_30,
+                    r30 & ~BK4819_REG30_MIC_ADC_ENABLE);
+    unmuteAfTx();
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_71, bk4819ToneWord(low));
+    BK4819_writeReg(&c62_bk4819, BK4819_REG_72, bk4819ToneWord(high));
     BK4819_writeReg(&c62_bk4819, BK4819_REG_70,
                     BK4819_REG_70_MASK_ENABLE_TONE1
                         | (83u << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN)

@@ -439,16 +439,19 @@ static void infoPacket(long long now)
         char txa[8];
         size_t t = 0;
         txa[t++] = 'F';
-#if defined(CONFIG_DMR_TX) && defined(CONFIG_DMR_TX_VOICE)
+#if defined(CONFIG_DMR_TX) && defined(CONFIG_DMR_VOICE)                        \
+    && defined(CONFIG_DMR_TX_VOICE)
         txa[t++] = 'D';
 #endif
-#if defined(CONFIG_NXDN_TX) && defined(CONFIG_DMR_TX_VOICE)
+#if defined(CONFIG_NXDN_TX) && defined(CONFIG_DMR_VOICE)                       \
+    && defined(CONFIG_DMR_TX_VOICE)
         txa[t++] = 'N';
 #endif
 #if defined(CONFIG_P25_TX) && defined(CONFIG_P25_TX_VOICE)
         txa[t++] = 'P';
 #endif
-#if defined(CONFIG_YSF_TX) && defined(CONFIG_DMR_TX_VOICE)
+#if defined(CONFIG_YSF_TX) && defined(CONFIG_YSF_VOICE)                        \
+    && defined(CONFIG_DMR_TX_VOICE)
         txa[t++] = 'Y';
 #endif
 #if defined(CONFIG_DSTAR_TX) && defined(CONFIG_DSTAR_TX_VOICE)

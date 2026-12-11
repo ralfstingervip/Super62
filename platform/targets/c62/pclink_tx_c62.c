@@ -59,6 +59,7 @@ static struct k_thread feeder;
 Z_KERNEL_STACK_DEFINE_IN(feederStack, FEED_STACK_SIZE,
                          __attribute__((section(".psram_section"))));
 static struct k_sem feedStart;
+static struct k_sem feedIdle;
 static bool started;
 
 void pclink_txKey(bool on)
@@ -101,11 +102,13 @@ bool pclink_remotePtt(void)
     /* The modes that send the computer's speech; the others would send the
      * radio's own microphone */
     uint8_t mode = state.channel.mode;
-#if defined(CONFIG_DMR_TX) && defined(CONFIG_DMR_TX_VOICE)
+#if defined(CONFIG_DMR_TX) && defined(CONFIG_DMR_VOICE)                        \
+    && defined(CONFIG_DMR_TX_VOICE)
     if (mode == OPMODE_DMR)
         return true;
 #endif
-#if defined(CONFIG_NXDN_TX) && defined(CONFIG_DMR_TX_VOICE)
+#if defined(CONFIG_NXDN_TX) && defined(CONFIG_DMR_VOICE)                       \
+    && defined(CONFIG_DMR_TX_VOICE)
     if (mode == OPMODE_NXDN)
         return true;
 #endif
@@ -113,7 +116,8 @@ bool pclink_remotePtt(void)
     if (mode == OPMODE_P25)
         return true;
 #endif
-#if defined(CONFIG_YSF_TX) && defined(CONFIG_DMR_TX_VOICE)
+#if defined(CONFIG_YSF_TX) && defined(CONFIG_YSF_VOICE)                        \
+    && defined(CONFIG_DMR_TX_VOICE)
     if (mode == OPMODE_YSF)
         return true;
 #endif
@@ -131,8 +135,18 @@ bool remoteAudio_active(void)
 
 void remoteAudio_startTx(void)
 {
-    if (!started || feeding)
+    if (!started)
         return;
+    /* Wait for any previous feed() teardown to finish before re-arming */
+    if (feeding) {
+        if (!stopFeed)
+            return;
+        k_sem_take(&feedIdle, K_MSEC(500));
+        if (feeding)
+            return;
+    } else {
+        k_sem_take(&feedIdle, K_NO_WAIT);
+    }
     stopFeed = false;
     feeding = true;
     k_sem_give(&feedStart);
@@ -141,6 +155,10 @@ void remoteAudio_startTx(void)
 void remoteAudio_stopTx(void)
 {
     stopFeed = true;
+    if (started && feeding) {
+        if (k_sem_take(&feedIdle, K_MSEC(500)) == 0)
+            k_sem_give(&feedIdle);
+    }
 }
 
 void remoteAudio_read(int16_t *samples, size_t n)
@@ -210,6 +228,7 @@ static void feederMain(void *a, void *b, void *c)
         k_sem_take(&feedStart, K_FOREVER);
         feed();
         feeding = false;
+        k_sem_give(&feedIdle);
     }
 }
 
@@ -218,6 +237,7 @@ void pclink_txInit(void)
     if (started)
         return;
     k_sem_init(&feedStart, 0, 1);
+    k_sem_init(&feedIdle, 1, 1);
     k_thread_create(&feeder, feederStack, K_THREAD_STACK_SIZEOF(feederStack),
                     feederMain, NULL, NULL, NULL, FEED_PRIORITY, 0, K_NO_WAIT);
     k_thread_name_set(&feeder, "pctx");

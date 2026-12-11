@@ -323,6 +323,13 @@ target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/replay.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/dtmf.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/startup_sound.c)
 
+if(C62_NXDN AND NOT C62_DMR)
+  message(FATAL_ERROR "C62_NXDN requires C62_DMR=ON")
+endif()
+if(C62_NXDN_TX AND NOT (C62_DMR AND C62_DMR_TX AND C62_NXDN))
+  message(FATAL_ERROR "C62_NXDN_TX requires C62_DMR=ON, C62_DMR_TX=ON, and C62_NXDN=ON")
+endif()
+
 if(C62_DMR)
   target_sources(app PRIVATE
     ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrFec.c

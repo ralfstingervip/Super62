@@ -158,6 +158,12 @@ static struct memchRecord memTable[MEMCH_SLOTS];
 static uint32_t memSeq;
 static uint8_t memBank; /* Bank holding the current table */
 static bool memReady;
+static K_MUTEX_DEFINE(memchMutex);
+
+static bool memchUsedLocked(uint16_t slot)
+{
+    return slot < MEMCH_SLOTS && (memTable[slot].flags & MEMCH_F_USED);
+}
 
 static void memchLoad(void)
 {
@@ -192,10 +198,15 @@ static void memchLoad(void)
     }
 
     /* Read the chosen bank again: the loop may have left the other one */
-    nvm_devRead(&eflash,
-                MEMCH_BANK0 + (uint32_t)best * MEMCH_BANK_SIZE
-                    + sizeof(struct memchHeader),
-                memTable, sizeof(memTable));
+    if (nvm_devRead(&eflash,
+                    MEMCH_BANK0 + (uint32_t)best * MEMCH_BANK_SIZE
+                        + sizeof(struct memchHeader),
+                    memTable, sizeof(memTable))
+        < 0) {
+        memset(memTable, 0, sizeof(memTable));
+        memReady = false;
+        return;
+    }
     memSeq = bestH.seq;
     memBank = (uint8_t)best;
 }
@@ -232,7 +243,10 @@ bool memch_ready(void)
 
 bool memch_used(uint16_t slot)
 {
-    return slot < MEMCH_SLOTS && (memTable[slot].flags & MEMCH_F_USED);
+    k_mutex_lock(&memchMutex, K_FOREVER);
+    bool used = memchUsedLocked(slot);
+    k_mutex_unlock(&memchMutex);
+    return used;
 }
 
 static bool memchValidMode(uint8_t mode)
@@ -254,8 +268,11 @@ static bool memchValidMode(uint8_t mode)
 
 bool memch_read(uint16_t slot, channel_t *ch)
 {
-    if (!memch_used(slot))
+    k_mutex_lock(&memchMutex, K_FOREVER);
+    if (!memchUsedLocked(slot)) {
+        k_mutex_unlock(&memchMutex);
         return false;
+    }
 
     const struct memchRecord *r = &memTable[slot];
     memset(ch, 0, sizeof(*ch));
@@ -305,6 +322,7 @@ bool memch_read(uint16_t slot, channel_t *ch)
     }
 
     strncpy(ch->name, r->name, sizeof(ch->name) - 1);
+    k_mutex_unlock(&memchMutex);
     return true;
 }
 
@@ -362,58 +380,85 @@ int memch_save(uint16_t slot, const channel_t *ch)
                  (unsigned long)(ch->rx_frequency / 1000000),
                  (unsigned long)(ch->rx_frequency % 1000000 / 10));
 
+    k_mutex_lock(&memchMutex, K_FOREVER);
+    if (!memReady) {
+        k_mutex_unlock(&memchMutex);
+        return -1;
+    }
     struct memchRecord old = memTable[slot];
     memTable[slot] = r;
     if (memchStore() < 0) {
         memTable[slot] = old;
+        k_mutex_unlock(&memchMutex);
         return -1;
     }
+    k_mutex_unlock(&memchMutex);
     return 0;
 }
 
 int memch_rename(uint16_t slot, const char *name)
 {
-    if (!memch_used(slot))
+    k_mutex_lock(&memchMutex, K_FOREVER);
+    if (!memReady || !memchUsedLocked(slot)) {
+        k_mutex_unlock(&memchMutex);
         return -1;
+    }
 
     struct memchRecord old = memTable[slot];
     memset(memTable[slot].name, 0, sizeof(memTable[slot].name));
     strncpy(memTable[slot].name, name, MEMCH_NAME_LEN);
     if (memchStore() < 0) {
         memTable[slot] = old;
+        k_mutex_unlock(&memchMutex);
         return -1;
     }
+    k_mutex_unlock(&memchMutex);
     return 0;
 }
 
 int memch_delete(uint16_t slot)
 {
-    if (!memch_used(slot))
+    k_mutex_lock(&memchMutex, K_FOREVER);
+    if (!memReady) {
+        k_mutex_unlock(&memchMutex);
+        return -1;
+    }
+    if (!memchUsedLocked(slot)) {
+        k_mutex_unlock(&memchMutex);
         return 0;
+    }
 
     struct memchRecord old = memTable[slot];
     memset(&memTable[slot], 0, sizeof(memTable[slot]));
     if (memchStore() < 0) {
         memTable[slot] = old;
+        k_mutex_unlock(&memchMutex);
         return -1;
     }
+    k_mutex_unlock(&memchMutex);
     return 0;
 }
 
 uint16_t memch_count(void)
 {
+    k_mutex_lock(&memchMutex, K_FOREVER);
     uint16_t n = 0;
     for (uint16_t i = 0; i < MEMCH_SLOTS; i++)
-        n += memch_used(i) ? 1 : 0;
+        n += memchUsedLocked(i) ? 1 : 0;
+    k_mutex_unlock(&memchMutex);
     return n;
 }
 
 int memch_nth(uint16_t n)
 {
+    k_mutex_lock(&memchMutex, K_FOREVER);
     for (uint16_t i = 0; i < MEMCH_SLOTS; i++) {
-        if (memch_used(i) && n-- == 0)
+        if (memchUsedLocked(i) && n-- == 0) {
+            k_mutex_unlock(&memchMutex);
             return i;
+        }
     }
+    k_mutex_unlock(&memchMutex);
     return -1;
 }
 #endif /* CONFIG_MEMCH */

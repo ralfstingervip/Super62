@@ -483,16 +483,23 @@ static void remote_main(void *a, void *b, void *c)
     (void)a;
     (void)b;
     (void)c;
+    bool lineOverflow = false;
     for (;;) {
         while (sys_read32(UART_BASE + UART_LSR) & LSR_DR) {
             char ch = (char)sys_read32(UART_BASE + UART_RBR);
             if (ch == '\n' || ch == '\r') {
-                line[lineLen] = '\0';
-                if (lineLen > 0)
+                if (lineOverflow) {
+                    reply("E len");
+                } else if (lineLen > 0) {
+                    line[lineLen] = '\0';
                     execute(line);
+                }
                 lineLen = 0;
+                lineOverflow = false;
             } else if (lineLen < CMD_LINE_MAX - 1) {
                 line[lineLen++] = ch;
+            } else {
+                lineOverflow = true;
             }
         }
         if (autoMs != 0 && k_uptime_get() >= autoNext) {

@@ -211,7 +211,10 @@ int cps_open(char *cps_name)
 
 void cps_close()
 {
-    fclose(cps_file);
+    if (cps_file != NULL) {
+        fclose(cps_file);
+        cps_file = NULL;
+    }
 }
 
 int cps_create(char *cps_name)
@@ -351,7 +354,7 @@ int cps_writeBankHeader(bankHdr_t b_header, uint16_t pos)
           SEEK_CUR);
     uint32_t offset = 0;
     fread(&offset, sizeof(uint32_t), 1, cps_file);
-    fseek(cps_file, header.b_count - pos * sizeof(uint32_t) + offset, SEEK_CUR);
+    fseek(cps_file, (header.b_count - pos - 1) * sizeof(uint32_t) + offset, SEEK_CUR);
     fwrite(&b_header, sizeof(bankHdr_t), 1, cps_file);
     return 0;
 }
@@ -361,7 +364,7 @@ int cps_writeBankData(uint32_t ch, uint16_t bank_pos, uint16_t pos)
     cps_header_t header = { 0 };
     if (_readHeader(&header))
         return -1;
-    if (pos >= header.b_count + 1)
+    if (bank_pos >= header.b_count)
         return -1;
     fseek(cps_file,
           header.ct_count * sizeof(contact_t) +

@@ -1070,26 +1070,29 @@ foreach t : targets
 
   name = 'openrtx_'+t['name']
 
+  # Zephyr targets (ttwrplus, c62) share the copied CMakeLists.txt
+  if name == 'openrtx_ttwrplus' or name == 'openrtx_c62'
+      if not is_variable('zephyr_cmakelists')
+          if build_machine.system() == 'windows'
+              zephyr_cmakelists = custom_target('Copy CMakeLists.txt',
+                                                input            : 'CMakeLists.txt',
+                                                output           : 'CMakeLists.txt',
+                                                command          : ['xcopy', '@INPUT@', '@OUTPUT@'],
+                                                install          : false,
+                                                build_by_default : true)
+          else  # Unix-like OS that has cp
+              zephyr_cmakelists = custom_target('Copy CMakeLists.txt',
+                                                input            : 'CMakeLists.txt',
+                                                output           : 'CMakeLists.txt',
+                                                command          : ['cp', '@INPUT@', '@OUTPUT@'],
+                                                install          : false,
+                                                build_by_default : true)
+          endif
+      endif
+  endif
+
   # ttwrplus is a Zephyr target, we compile it using west and package it in uf2 format
   if name == 'openrtx_ttwrplus'
-
-      if build_machine.system() == 'windows'
-
-          txt = custom_target('Copy CMakeLists.txt',
-                              input            : 'CMakeLists.txt',
-                              output           : 'CMakeLists.txt',
-                              command          : ['xcopy', '@INPUT@', '@OUTPUT@'],
-                              install          : false,
-                              build_by_default : true)
-      else  # Unix-like OS that has cp
-
-          txt = custom_target('Copy CMakeLists.txt',
-                              input            : 'CMakeLists.txt',
-                              output           : 'CMakeLists.txt',
-                              command          : ['cp', '@INPUT@', '@OUTPUT@'],
-                              install          : false,
-                              build_by_default : true)
-      endif
 
       deps = custom_target(name+'_deps',
                           output  : name+'_deps.stamp',
@@ -1099,7 +1102,7 @@ foreach t : targets
                                     '--group-filter', '+esp32'])
 
       bin = custom_target(name,
-                          input   : txt,
+                          input   : zephyr_cmakelists,
                           output  : name+'_bin',
                           command : [west,
                                     'build',
@@ -1121,14 +1124,17 @@ foreach t : targets
                     output  : name+'_flash',
                     command : [uf2conv, '-D', '@INPUT@'])
 
-  # C62 is a Zephyr target, we compile it using west and package it in uf2 format
+  # C62 is a Zephyr target, we compile it using west
   elif name == 'openrtx_c62'
       c62_modules = custom_target('c62_west_update',
                                   output  : 'c62_west_update.stamp',
-                                  command : ['sh', '-c', 'west update --group-filter +csk6 && touch @OUTPUT@'])
+                                  capture : true,
+                                  command : [west,
+                                            'update',
+                                            '--group-filter', '+csk6'])
 
       bin = custom_target(name,
-                          input   : [txt, c62_modules],
+                          input   : [zephyr_cmakelists, c62_modules],
                           output  : name+'_bin',
                           command : [west,
                                     'build',

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <pthread.h>
 #include <hwconfig.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
@@ -25,7 +26,9 @@ static const struct spiZephyrCfg c62_bk4819_spiCfg = {
     .flags = SPI_HALF_DUPLEX
 };
 
-SPI_ZEPHYR_DEVICE_DEFINE(c62_bk4819_spi, c62_bk4819_spiCfg, NULL)
+static pthread_mutex_t c62_bk4819_spiMutex;
+SPI_ZEPHYR_DEVICE_DEFINE(c62_bk4819_spi, c62_bk4819_spiCfg,
+                         &c62_bk4819_spiMutex)
 
 const struct BK4819 c62_bk4819 = { .spi = &c62_bk4819_spi,
                                    .scn = { &GpioA, 8 } };

@@ -178,11 +178,15 @@ static int swapBlock(struct eeepData *priv)
     }
 
     // Set new write address, mark the page as a page with an ogoing copy
+    uint32_t oldWriteAddr = priv->writeAddr;
     priv->writeAddr = nextBlock + sizeof(uint32_t);
     uint32_t tmp    = EEEP_PAGE_COPYING;
     ret = nvm_devWrite(priv->nvm, nextBlock, &tmp, sizeof(uint32_t));
     if(ret < 0)
+    {
+        priv->writeAddr = oldWriteAddr;
         return ret;
+    }
 
     // Copy over the records to the new page,
     for(uint8_t i = 0; i < numEntries; i++)
@@ -193,16 +197,25 @@ static int swapBlock(struct eeepData *priv)
 
         ret = nvm_devRead(priv->nvm, address, &rec, sizeof(struct eeepRecord));
         if(ret < 0)
+        {
+            priv->writeAddr = oldWriteAddr;
             return ret;
+        }
 
         address += sizeof(struct eeepRecord);
         ret = nvm_devRead(priv->nvm, address, data, rec.size);
         if(ret < 0)
+        {
+            priv->writeAddr = oldWriteAddr;
             return ret;
+        }
 
         ret = writeRecord(priv, rec.virtAddr, data, rec.size);
         if(ret < 0)
+        {
+            priv->writeAddr = oldWriteAddr;
             return ret;
+        }
     }
 
     // Finally, set the page as the new active page, invalidate the previous one
@@ -210,12 +223,18 @@ static int swapBlock(struct eeepData *priv)
     tmp = EEEP_PAGE_ACTIVE;
     ret = nvm_devWrite(priv->nvm, nextBlock, &tmp, sizeof(uint32_t));
     if(ret < 0)
+    {
+        priv->writeAddr = oldWriteAddr;
         return ret;
+    }
 
     tmp = EEEP_PAGE_INACTIVE;
     ret = nvm_devWrite(priv->nvm, currBlock, &tmp, sizeof(uint32_t));
     if(ret < 0)
+    {
+        priv->writeAddr = oldWriteAddr;
         return ret;
+    }
 
     priv->readAddr = nextBlock + EEEP_PAGE_HDR_SIZE;
 
@@ -261,7 +280,9 @@ static int eeep_write(const struct nvmDevice *dev, uint32_t offset,
         return -EINVAL;
 
     uint32_t usedSpace = (priv->writeAddr - priv->readAddr) + EEEP_PAGE_HDR_SIZE;
-    uint32_t freeSpace = priv->nvm->info->erase_size - usedSpace;
+    uint32_t freeSpace = (usedSpace < priv->nvm->info->erase_size)
+                             ? (priv->nvm->info->erase_size - usedSpace)
+                             : 0;
     uint32_t entrySize = sizeof(struct eeepRecord) + len;
 
     if(entrySize > freeSpace)

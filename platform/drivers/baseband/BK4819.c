@@ -197,25 +197,28 @@ void bk4819_SetFilterBandwidth(const struct BK4819 *dev, uint8_t bandwidth)
 
 void bk4819_enable_tx_ctcss(const struct BK4819 *dev, uint16_t frequency)
 {
-    /* frequency is in .1 Hz units */
-    uint32_t ctcss_reg_value = frequency * 2064888 / 100000
-                             / 10; /* Register value for 26MHz XTAL */
+    /* frequency is in 0.1 Hz units; 26 MHz XTAL: freq_hz * 20.64888 */
+    uint32_t ctcss_reg_value =
+        ((uint32_t)frequency * 2064888u + 500000u) / 1000000u;
 
-    uint16_t reg = BK4819_readReg(dev, BK4819_REG_51);
-    reg |= BK4819_REG51_TX_CTCDSS_ENABLE | BK4819_REG51_CTCSCSS_MODE_SEL;
-    BK4819_writeReg(dev, BK4819_REG_51, reg);
+    BK4819_writeReg(dev, BK4819_REG_51,
+                    BK4819_REG51_TX_CTCDSS_ENABLE
+                        | BK4819_REG51_CTCSCSS_MODE_SEL
+                        | BK4819_REG51_CTCDCSS_TX_GAIN1T(
+                            BK4819_CTCDCSS_TX_GAIN1));
     BK4819_writeReg(dev, BK4819_REG_07, (uint16_t)ctcss_reg_value);
 }
 
 void bk4819_enable_rx_ctcss(const struct BK4819 *dev, uint16_t frequency)
 {
-    /* frequency is in .1 Hz units */
-    uint32_t ctcss_reg_value = frequency * 2064888 / 100000
-                             / 10; /* Register value for 26MHz XTAL */
+    /* frequency is in 0.1 Hz units; 26 MHz XTAL: freq_hz * 20.64888 */
+    uint32_t ctcss_reg_value =
+        ((uint32_t)frequency * 2064888u + 500000u) / 1000000u;
 
-    uint16_t reg = BK4819_readReg(dev, BK4819_REG_51);
-    reg |= BK4819_REG51_CTCSCSS_MODE_SEL;
-    BK4819_writeReg(dev, BK4819_REG_51, reg);
+    BK4819_writeReg(dev, BK4819_REG_51,
+                    BK4819_REG51_CTCSCSS_MODE_SEL
+                        | BK4819_REG51_CTCDCSS_TX_GAIN1T(
+                            BK4819_CTCDCSS_TX_GAIN1));
     BK4819_writeReg(dev, BK4819_REG_07, (uint16_t)ctcss_reg_value);
 }
 
@@ -231,7 +234,9 @@ void bk4819_enable_tx_cdcss(const struct BK4819 *dev, uint8_t code_type,
 {
     BK4819_writeReg(dev, BK4819_REG_51,
                     BK4819_REG51_TX_CTCDSS_ENABLE | BITV(code_type, 13)
-                        | BITV(bit_sel, 11));
+                        | BITV(bit_sel, 11)
+                        | BK4819_REG51_CTCDCSS_TX_GAIN1T(
+                            BK4819_CTCDCSS_TX_GAIN1));
     BK4819_writeReg(dev, BK4819_REG_07, BITV(2, 13) | 0x0AD7);
     BK4819_writeReg(dev, BK4819_REG_08, BIT(15) | ((cdcss_code >> 12) & 0XFFF));
     BK4819_writeReg(dev, BK4819_REG_08, cdcss_code & 0XFFF);
@@ -353,7 +358,8 @@ void bk4819_setFlatAudio(const struct BK4819 *dev, bool enable)
 
 __inline uint16_t scale_freq(const uint16_t freq)
 {
-    return (((uint32_t)freq * 1048576u) + 50000u) / 100000u; /* with rounding */
+    /* 26 MHz XTAL: freq (Hz) * 10.32444 with rounding */
+    return (uint16_t)(((uint32_t)freq * 1032444u + 50000u) / 100000u);
 }
 
 void BK4819_BeepStart(const struct BK4819 *dev, uint16_t Frequency,

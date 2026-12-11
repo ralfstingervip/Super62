@@ -523,7 +523,8 @@ static void execute(char *cmd)
             commands++;
     } else if ((cmd[0] == 'a') && (cmd[1] == ' ')) {
         txAudio(cmd + 2);
-    } else if ((cmd[0] == 'p') && (cmd[1] == ' ')) {
+    } else if ((cmd[0] == 'p') && (cmd[1] == ' ')
+               && ((cmd[2] == '0') || (cmd[2] == '1')) && (cmd[3] == '\0')) {
         pclink_txKey(cmd[2] == '1');
         commands++;
     } else if ((cmd[0] == 'v') && (cmd[1] == '\0')) {

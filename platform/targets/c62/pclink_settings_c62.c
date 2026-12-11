@@ -389,7 +389,7 @@ static void set(settings_t *s, const struct item *it, uint32_t v)
     else if (!strcmp(k, "latch"))
         s->macroMenuLatch = v;
     else if (!strcmp(k, "vp"))
-        s->vpLevel = v;
+        s->vpLevel = (!vp_isLoaded() && v > vpBeep) ? vpBeep : v;
     else if (!strcmp(k, "phon"))
         s->vpPhoneticSpell = v;
 }
