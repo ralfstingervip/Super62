@@ -74,7 +74,10 @@ class Remote:
 
     def _reader(self):
         while not self._stop:
-            data = self.ser.read(4096)
+            try:
+                data = self.ser.read(4096)
+            except OSError:
+                break
             if data:
                 self._buf += data
                 self._parse()

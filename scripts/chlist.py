@@ -238,7 +238,11 @@ def number(arg, line, filters=None):
         return str(1 << filters[m.group(1)])
 
     def prio(m):
-        n = int(m.group(1), 0)
+        try:
+            n = int(m.group(1), 0)
+        except ValueError:
+            raise ListError(f"line {line}: TF_PRIORITY({m.group(1)}): "
+                            f"priority 1 to {MAX_PRIORITY}")
         if not 1 <= n <= MAX_PRIORITY:
             raise ListError(f"line {line}: TF_PRIORITY({m.group(1)}): "
                             f"priority 1 to {MAX_PRIORITY}")
@@ -326,21 +330,25 @@ def parse(text):
 
     for line, name, args in items:
         if name == "P25_CHANNEL":
-            if len(args) not in (2, 3):
+            pflags = RX_ONLY
+            pargs = list(args)
+            if len(pargs) in (3, 4) and pargs[-1].strip() in ("TX", "RX_ONLY"):
+                pflags = 0 if pargs.pop().strip() == "TX" else RX_ONLY
+            if len(pargs) not in (2, 3):
                 raise ListError(f"line {line}: P25_CHANNEL takes 2 or 3 "
-                                "arguments")
-            freq = number(args[1], line)
+                                "arguments (plus optional TX/RX_ONLY)")
+            freq = number(pargs[1], line)
             if not 1 <= freq < 1 << 32:
-                raise ListError(f"line {line}: bad frequency {args[1]}")
+                raise ListError(f"line {line}: bad frequency {pargs[1]}")
             rx_nac = 0
-            if len(args) == 3:
-                nac = number(args[2], line)
+            if len(pargs) == 3:
+                nac = number(pargs[2], line)
                 if not 0 <= nac <= 0xFFF:
-                    raise ListError(f"line {line}: P25 NAC {args[2]}: "
+                    raise ListError(f"line {line}: P25 NAC {pargs[2]}: "
                                     "0 to 0xFFF")
                 rx_nac = nac + 1
-            channels.append((freq, freq, string(args[0], line),
-                             OPMODES["OPMODE_P25"], BW_12_5, RX_ONLY,
+            channels.append((freq, freq, string(pargs[0], line),
+                             OPMODES["OPMODE_P25"], BW_12_5, pflags,
                              rx_nac & 0xFF, (rx_nac >> 8) & 0xFF, 0,
                              P25_NO_SITE))
             continue
@@ -372,10 +380,11 @@ def parse(text):
                 raise ListError(f"line {line}: P25 TG {tgid} twice")
             alias = string(args[1], line)
             v = number(args[2], line) if len(args) == 3 else 0
-            tg_flags = v & 0xFF
-            prio = (v >> 32) & 0xFF
-            if tg_flags & ~(P25_ALLOW | P25_BLOCK | P25_SAVE):
+            low32 = v & 0xFFFFFFFF
+            if low32 & ~(P25_ALLOW | P25_BLOCK | P25_SAVE):
                 raise ListError(f"line {line}: unknown P25_TG flags {args[2]}")
+            tg_flags = low32 & 0xFF
+            prio = (v >> 32) & 0xFF
             p25_tgs[tgid] = (alias, tg_flags, prio, 0, 0)
             continue
         if name == "P25_RID":
@@ -390,20 +399,24 @@ def parse(text):
             p25_rids[rid] = string(args[1], line)
             continue
         if name == "YSF_CHANNEL":
-            if len(args) not in (2, 3):
+            yflags = RX_ONLY
+            yargs = list(args)
+            if len(yargs) in (3, 4) and yargs[-1].strip() in ("TX", "RX_ONLY"):
+                yflags = 0 if yargs.pop().strip() == "TX" else RX_ONLY
+            if len(yargs) not in (2, 3):
                 raise ListError(f"line {line}: YSF_CHANNEL takes 2 or 3 "
-                                "arguments")
-            freq = number(args[1], line)
+                                "arguments (plus optional TX/RX_ONLY)")
+            freq = number(yargs[1], line)
             if not 1 <= freq < 1 << 32:
-                raise ListError(f"line {line}: bad frequency {args[1]}")
+                raise ListError(f"line {line}: bad frequency {yargs[1]}")
             rx_dgid = 0
-            if len(args) == 3:
-                rx_dgid = number(args[2], line)
+            if len(yargs) == 3:
+                rx_dgid = number(yargs[2], line)
                 if not 0 <= rx_dgid <= 99:
-                    raise ListError(f"line {line}: YSF DG-ID {args[2]}: "
+                    raise ListError(f"line {line}: YSF DG-ID {yargs[2]}: "
                                     "0 to 99")
-            channels.append((freq, freq, string(args[0], line),
-                             OPMODES["OPMODE_YSF"], BW_12_5, RX_ONLY,
+            channels.append((freq, freq, string(yargs[0], line),
+                             OPMODES["OPMODE_YSF"], BW_12_5, yflags,
                              rx_dgid, 0, 0, 0))
             continue
 
@@ -632,6 +645,8 @@ def show(data):
     if ver not in READ_VERSIONS or hsize != HEADER_SIZE:
         raise ListError(f"version {ver}, this script reads "
                         f"{', '.join(map(str, READ_VERSIONS))}")
+    if size < HEADER_SIZE or size > len(data):
+        raise ListError(f"bad image size {size} (file {len(data)} bytes)")
     if zlib.crc32(data[HEADER_SIZE:size]) & 0xFFFFFFFF != crc:
         raise ListError("bad CRC: the image is damaged")
 
@@ -672,11 +687,14 @@ def show(data):
             rx_nac = rxt | (txt << 8)
             if tflags & P25_CH_SITE:
                 extra = f" site {res}"
-            elif rx_nac:
-                extra = f" NAC {rx_nac - 1:03X}"
+            else:
+                if rx_nac:
+                    extra = f" NAC {rx_nac - 1:03X}"
+                extra += " RX only" if flags & RX_ONLY else " TX"
         elif mode == OPMODES["OPMODE_YSF"]:
             if rxt:
                 extra = f" DG-ID {rxt:02d}"
+            extra += " RX only" if flags & RX_ONLY else " TX"
         print(f"  {i + 1:3}. {s(name):16} {rx / 1e6:11.5f} "
               f"{MODE_NAMES.get(mode, mode)}{extra}")
     for i in range(nf):
@@ -707,11 +725,13 @@ def show(data):
               f"{masks(mask, first >> 24)}")
 
     ext = size + (-size % 4)
-    if data[ext:ext + 4] == DMR_MAGIC:
+    if ext + DMR_HEADER_SIZE <= len(data) and data[ext:ext + 4] == DMR_MAGIC:
         _, ver, n, esize, ecrc, nk, _ = struct.unpack_from("<4sHHIIHH", data,
                                                            ext)
-        if ver != DMR_VERSION or zlib.crc32(
-                data[ext + DMR_HEADER_SIZE:ext + esize]) & 0xFFFFFFFF != ecrc:
+        if (ver != DMR_VERSION or esize < DMR_HEADER_SIZE
+                or ext + esize > len(data)
+                or zlib.crc32(
+                    data[ext + DMR_HEADER_SIZE:ext + esize]) & 0xFFFFFFFF != ecrc):
             print("  DMR contacts: damaged, not used")
             return
         names = ext + DMR_HEADER_SIZE + 8 * n + 8 * nk
@@ -728,11 +748,13 @@ def show(data):
             print(f"  {ident & SSI_MASK:>9} {data[names + ref:end].decode()}")
         ext += esize + (-esize % 4)
 
-    if data[ext:ext + 4] == P25_MAGIC:
+    if ext + P25_HEADER_SIZE <= len(data) and data[ext:ext + 4] == P25_MAGIC:
         _, ver, ntg, esize, ecrc, nrid, nsite = struct.unpack_from(
             "<4sHHIIHH", data, ext)
-        if ver != P25_VERSION or zlib.crc32(
-                data[ext + P25_HEADER_SIZE:ext + esize]) & 0xFFFFFFFF != ecrc:
+        if (ver != P25_VERSION or esize < P25_HEADER_SIZE
+                or ext + esize > len(data)
+                or zlib.crc32(
+                    data[ext + P25_HEADER_SIZE:ext + esize]) & 0xFFFFFFFF != ecrc):
             print("  P25X: damaged, not used")
             return
         tgs_at = ext + P25_HEADER_SIZE

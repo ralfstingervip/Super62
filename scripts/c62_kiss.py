@@ -453,8 +453,15 @@ class Bridge:
     def send_test_and_wait(self, frame, timeout=5.0):
         """Send a test frame and wait for the radio's ax/axn confirmation."""
         deadline = time.monotonic() + timeout
-        # Wait briefly for serial connection and an initial info packet so we
-        # know the baseline axn before transmitting.
+        # Wait for serial connection before reading baseline axn.
+        while self.ser is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if self.ser is None:
+            print("[%s] Timed out waiting for radio serial connection"
+                  % timestamp(), flush=True)
+            return False
+
+        # Wait briefly for an initial info packet so we know the baseline axn.
         init_deadline = min(deadline, time.monotonic() + 2.0)
         with self.info_cond:
             while self.axn is None and time.monotonic() < init_deadline:
@@ -464,9 +471,11 @@ class Bridge:
                 self.info_cond.wait(min(0.2, rem))
             base_axn = self.axn
 
-        # Ensure serial is connected before sending
-        while self.ser is None and time.monotonic() < deadline:
-            time.sleep(0.1)
+        if base_axn is None:
+            print("[%s] No initial radio info packet received before TX"
+                  % timestamp(), flush=True)
+            return False
+
         if not self.send_frame(frame):
             return False
 

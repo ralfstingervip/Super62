@@ -68,6 +68,8 @@ def parse_sweep(header, parts):
     """'sp n= c= st= min= med= max=' and 'sp0'..'sp3' (20 dBm each,
     c62_remote.c spectrumDump()) -> dict with bins (80 ints)."""
     sw = parse_status(header)
+    if not all(k in sw for k in ("n", "c", "st")):
+        raise ValueError(f"bad sweep header {header!r}")
     bins = []
     for i, p in enumerate(parts):
         words = p.split()
@@ -289,7 +291,7 @@ class Scope:
                 with self.io:
                     sw = self._read_sweep()
                     st = self.r.status(timeout=1.0)
-            except (TimeoutError, ValueError):
+            except (TimeoutError, ValueError, OSError):
                 self.errors += 1
                 time.sleep(0.2)
                 continue
@@ -696,8 +698,9 @@ def gui(scope, args, configs):
             cv.create_text(x(i), PLOT_H + 14, anchor="n", fill="#a0a0a0",
                            text=f"{bin_hz(c, s, i) / 1e6:.4f}",
                            font=("Consolas", 8))
-        for pts in segments(st["maxhold"], x, y):
-            cv.create_line(*pts, fill="#a03030")
+        if st["maxhold"]:
+            for pts in segments(st["maxhold"], x, y):
+                cv.create_line(*pts, fill="#a03030")
         for pts in segments(sw["bins"], x, y):
             cv.create_line(*pts, fill="#ffff60", width=2)
         if sw.get("f"):
@@ -925,6 +928,8 @@ def main():
     ap.add_argument("--selftest", action="store_true",
                     help="offline checks, no radio")
     a = ap.parse_args()
+    if a.hi <= a.lo:
+        ap.error("--hi must be greater than --lo")
     if a.selftest:
         selftest()
         return

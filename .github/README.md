@@ -170,12 +170,12 @@ cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all 0x2c0000 channels.bin
 
 | Button | Action |
 |---|---|
-| **Green** (Enter) | Open **Menu** (`Channels`, `Channel edit`, `Band scope`, `Range scan`, `Dual watch`, `APRS`, `FM radio`, `Saved calls`, `Field test`, `Self test`, `Settings`, …) |
-| **Red** (ESC) | Switch VFO / Memory mode (FM; long **Red** in T mode) · Skip active call in P25 / YSF / D-STAR / NXDN |
+| **Green** (Enter) | Open **Menu** (`Channels`, `Channel edit`, `Band scope`, `Range scan`, `Dual watch`, `APRS`, `FM radio`, `Field test`, `Self test`, `Settings`, …) |
+| **Red** (ESC) | Switch VFO / Memory mode (FM; long **Red** in T mode) · Skip active call in DMR / P25 / YSF / D-STAR / NXDN |
 | **Up** / **Down** | VFO: step frequency · Memory: previous / next channel in the same mode |
 | **1–9** | VFO: direct frequency entry (7 digits, or **Enter** early) · Memory: type channel number |
 | Long **1–9** | Same as **Side key + number** without holding the side key (long **9** also unlocks keypad) |
-| **0** | Call history / recent calls (`FM`, `M17`, `D`, `P`, `Y`, `S`) · Calls list (`T`) |
+| **0** | Call history / recent calls (`FM`, `M17`, `D`, `N`, `P`, `Y`, `S`) · Calls list (`T`) |
 | Long **0** | FM: scan memory channels or VFO band · T: best-signal cell search |
 | Long **\*** | FM: **Fast Copy** frequency + CTCSS/DCS from a nearby radio |
 | **P1** | **Torch** LED on / off (any screen, even asleep) |
@@ -203,9 +203,9 @@ shortcut mode; press again to unlatch):
 | **P25 (`P`)** | Hold / release active Talkgroup | Lock / unlock active NAC | Skip current call | Recent calls |
 | **YSF (`Y`)** | — | Lock / unlock active DG-ID | Skip current call | Recent calls |
 | **D-STAR (`S`)** | — | — | Skip current call | Recent calls |
-| **DMR (`D`)** | Timeslot filter (Both / TS1 / TS2) | Lock / unlock Colour Code | — | Call history |
+| **DMR (`D`)** | Timeslot filter (Both / TS1 / TS2) | Lock / unlock Colour Code | Skip current call | Call history |
 | **TETRA (`T`)** | Short: next TG filter · Long: hold TG | Short: prev TG filter · Long: toggle signal figures | Best-signal search (long: VFO/Mem) | Short: calls list · Long: cell search |
-| **NXDN (`N`)** | — | — | Skip current call | — |
+| **NXDN (`N`)** | — | — | Skip current call | Call history |
 
 ---
 
@@ -322,7 +322,7 @@ shortcut mode; press again to unlatch):
 - **TETRA (`T`):** Receives TMO downlinks and DMO bursts with **OpenACELP**
   clear speech (patent-free, included in all builds), multi-carrier call
   following, automatic cell roaming across sites/tunnels, talkgroup filters &
-  priorities, flash-saved calls (`Menu > Saved calls`), SDS `Menu > Messages`,
+  priorities, flash-saved calls (key **`0`** on main screen), SDS `Menu > Messages`,
   `Menu > Activity`, **Menu > Field test**, and a 64 KB PSRAM receive log
   (`scripts/c62_log.py` / `Side key + 0`).
 - **NXDN48 (`N`):** Receives conventional and NEXEDGE Type-C trunked networks
@@ -360,8 +360,8 @@ Ready-to-flash binaries are hosted on the
 | **`ultra62-novoice.bin`** | **Patent-Free / No-Voice:** FM, Band Scope, Dual-Watch, Range Scan, Channel Editor, APRS, M17, TETRA clear speech (OpenACELP), plus metadata/trunking/header decode for P25, YSF, D-STAR, DMR & NXDN (omits AMBE / IMBE) | Regions or uses requiring patent-free builds without AMBE / IMBE |
 | **`dsp_firmware.bin`** | Required CSK6 DSP image (flash once at `0x100000`) | First-time installation |
 
-Every push to GitHub also runs the **Build Ultra 62** GitHub Actions workflow
-(producing `ultra62.bin` + `dsp_firmware.bin` with default patent-free CMake
+Every push to GitHub also runs the **Build C62** GitHub Actions workflow
+(producing `super62.bin` + `dsp_firmware.bin` with default patent-free CMake
 options).
 
 ---
