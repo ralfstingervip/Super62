@@ -140,6 +140,15 @@ void *ui_threadFunc(void *arg)
             // Enable Tx if channel allows it and we are in UI main screen
             rtx_cfg.txDisable = state.channel.rx_only || state.txDisable;
 
+            // Dual-Watch priority peek: override RX frequency without mutating
+            // state.channel, open carrier squelch, and lock out TX on dwFreq.
+            if(ui_dwActive() && (state.settings.dwFreq != 0))
+            {
+                rtx_cfg.rxFrequency = state.settings.dwFreq;
+                rtx_cfg.rxToneEn    = 0;
+                rtx_cfg.txDisable   = 1;
+            }
+
             // Copy new M17 CAN, source and destination addresses
             rtx_cfg.can = state.settings.m17_can;
             rtx_cfg.canRxEn = state.settings.m17_can_rx;

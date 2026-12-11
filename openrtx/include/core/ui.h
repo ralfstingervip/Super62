@@ -84,6 +84,13 @@ uint8_t ui_modesBuiltIn(uint8_t *modes, uint8_t max);
 void ui_settingsChanged(void);
 
 /**
+ * \brief Whether Dual-Watch is currently peeking/holding its priority
+ * frequency (read by threads.c to override RX frequency read-only without
+ * mutating state.channel).
+ */
+bool ui_dwActive(void);
+
+/**
  * This function terminates the User Interface.
  */
 void ui_terminate();

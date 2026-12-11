@@ -2446,10 +2446,14 @@ void _ui_drawModeInfo(ui_state_t* ui_state)
             // Print Bandwidth, Tone and encdec info
             if (tone_tx_enable || tone_rx_enable)
             {
-                uint16_t tone = ctcss_tone[last_state.channel.fm.txTone];
+                char toneStr[12];
+                _ui_toneName(toneStr, sizeof(toneStr),
+                             last_state.channel.fm.txTone,
+                             last_state.channel.txDcs,
+                             last_state.channel.txDcsInv);
                 gfx_print(layout.line2_pos, layout.line2_font, TEXT_ALIGN_CENTER,
-                          color_white, "%s %d.%d %s", bw_str, (tone / 10),
-                          (tone % 10), _ui_getToneEnabledString(tone_tx_enable, tone_rx_enable, true));
+                          color_white, "%s %s %s", bw_str, toneStr,
+                          _ui_getToneEnabledString(tone_tx_enable, tone_rx_enable, true));
             }
             else
             {

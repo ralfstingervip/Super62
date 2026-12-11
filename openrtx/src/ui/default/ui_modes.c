@@ -258,9 +258,11 @@ static size_t _ui_mdFitHeard(struct mdPiece *p, size_t n)
 
 #ifdef CONFIG_DMR_RX
 /** Text in the top bar, left, in the small font of the battery figure */
-static void _ui_mdTopText(const char *label, const char *text, color_t color)
+static void _ui_mdTopText(const char *label, const char *text, color_t color,
+                          bool locked)
 {
-    point_t pos = { layout.horizontal_pad, (uint16_t)(layout.top_pos.y - 2) };
+    point_t pos = { (uint16_t)(layout.horizontal_pad + (locked ? 12 : 0)),
+                    (uint16_t)(layout.top_pos.y - 2) };
     char buf[32];
 
     snprintf(buf, sizeof(buf), "%s%s", label, text);
@@ -484,6 +486,10 @@ extern void _ui_drawMenuListValue(
     ui_state_t *ui_state, uint8_t selected,
     int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index),
     int (*getCurrentValue)(char *buf, uint8_t max_len, uint8_t index));
+extern void _ui_drawMenuListValueMax(
+    ui_state_t *ui_state, uint8_t selected, uint8_t max_rows,
+    int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index),
+    int (*getCurrentValue)(char *buf, uint8_t max_len, uint8_t index));
 #endif
 
 #ifdef CONFIG_UI_FM_SCREEN
@@ -579,8 +585,10 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
 
     _ui_mdLines(&big, &small);
     _ui_drawFmInfo();
-    /* VOX on: top left, where line 1 has no room for it */
-    point_t flag = { layout.horizontal_pad, layout.top_pos.y };
+    /* VOX / Dual-Watch badges: top left, shifted right of lock icon when locked */
+    point_t flag = { (uint16_t)(layout.horizontal_pad
+                                + (ui_state->input_locked ? 12 : 0)),
+                     layout.top_pos.y };
     (void)flag;
 #ifdef CONFIG_VOX
     if (last_state.settings.voxLevel != 0) {
@@ -601,13 +609,15 @@ void _ui_drawFmMain(ui_state_t *ui_state, bool memory)
         }
     }
 
-    _ui_mdFreq(freq, sizeof(freq), tx ? ch->tx_frequency : ch->rx_frequency);
+    freq_t rxShow = ui_state->dw_holding ? last_state.settings.dwFreq
+                                         : ch->rx_frequency;
+    _ui_mdFreq(freq, sizeof(freq), tx ? ch->tx_frequency : rxShow);
     if (memory) {
         _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color, ch->name, color);
         snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
                  freq);
     } else {
-        _ui_mdBigFreq(big, tx ? ch->tx_frequency : ch->rx_frequency, color);
+        _ui_mdBigFreq(big, tx ? ch->tx_frequency : rxShow, color);
         if (ch->tx_frequency != ch->rx_frequency) {
             char other[16];
             _ui_mdFreq(other, sizeof(other),
@@ -793,6 +803,8 @@ void _ui_drawM17Main(ui_state_t *ui_state, bool memory)
                 0, "MIC", tx ? _ui_micBar() : 0, 255, tx ? mdTx : mdMuted);
 }
 #endif
+
+#endif /* CONFIG_UI_FM_SCREEN */
 
 #ifdef CONFIG_FAST_COPY
 /**
@@ -1332,9 +1344,16 @@ void _ui_drawAprsList(ui_state_t *ui_state)
         /* Receive audio, % of full scale: peak 100 is clipping */
         gfx_print(layout.line3_pos, layout.menu_font, TEXT_ALIGN_CENTER,
                   color_white, "AF %u%% pk %u%%", rms, peak);
-    } else
-        _ui_drawMenuListValue(ui_state, ui_state->menu_selected, _ui_aprsCall,
-                              _ui_aprsAgeType);
+    } else {
+        uint8_t rows = (CONFIG_SCREEN_HEIGHT > 12 + layout.line1_pos.y)
+                           ? (uint8_t)((CONFIG_SCREEN_HEIGHT - 12
+                                        - layout.line1_pos.y)
+                                           / layout.menu_h)
+                           : 1;
+        _ui_drawMenuListValueMax(ui_state, ui_state->menu_selected,
+                                 (rows > 0) ? rows : 1, _ui_aprsCall,
+                                 _ui_aprsAgeType);
+    }
 
     bool toast = (ui_state->aprs_toast != NULL)
               && ((now - ui_state->aprs_toast_tick) < 3000);
@@ -1563,8 +1582,6 @@ void _ui_drawReplay(void)
 }
 #endif
 
-#endif /* CONFIG_UI_FM_SCREEN */
-
 #ifdef CONFIG_SCAN
 /* Menu > Range scan: Lower, Upper, Step, Start */
 static const char *rscanItems[] = { "Lower", "Upper", "Step", "Start" };
@@ -1696,7 +1713,7 @@ void _ui_drawRangeScan(ui_state_t *ui_state)
         point_t bot = { x, (uint16_t)(mpos.y + barH) };
         gfx_drawLine(top, bot, yellow_fab413);
     }
-    point_t dbPos = { (uint16_t)(mpos.x + mw), (uint16_t)(mpos.y + barH) };
+    point_t dbPos = { layout.horizontal_pad, (uint16_t)(mpos.y + barH) };
     gfx_print(dbPos, FONT_SIZE_5PT, TEXT_ALIGN_RIGHT, mdMuted, "%s", dbm);
 
     /* Footer: Lo-Hi, Step, and key hints */
@@ -1774,7 +1791,7 @@ static const char *_ui_mdSlotName(uint8_t slot)
 }
 
 /** The DMR filters, in the top bar, yellow while they hide calls */
-static void _ui_drawDmrTop(void)
+static void _ui_drawDmrTop(bool locked)
 {
     char text[24] = "";
     uint8_t slots = last_state.settings.dmrSlotFilter;
@@ -1789,7 +1806,7 @@ static void _ui_drawDmrTop(void)
         snprintf(text + n, sizeof(text) - n, "%sCC%u", (n > 0) ? " " : "",
                  cc - 1);
     }
-    _ui_mdTopText("", text, yellow_fab413);
+    _ui_mdTopText("", text, yellow_fab413, locked);
 }
 
 /** The DMR meter: volume, signal and decoding quality */
@@ -1941,7 +1958,7 @@ void _ui_drawDmrMain(ui_state_t *ui_state, bool memory)
 #endif
 
     dmr_getStatus(&ds);
-    _ui_drawDmrTop();
+    _ui_drawDmrTop(ui_state->input_locked);
 
     const struct dmrStatusCall *sc = dmr_shownCall(&ds, now);
     if (sc != NULL) {
@@ -2935,7 +2952,11 @@ static void _ui_drawYsfTx(bool memory, long long since)
 
 void _ui_drawYsfMain(ui_state_t *ui_state, bool memory)
 {
-    struct ysfStatus ys;
+#ifdef CONFIG_YSF_SECTION
+    static struct ysfStatus ys __attribute__((section(CONFIG_YSF_SECTION)));
+#else
+    static struct ysfStatus ys;
+#endif
     long long now = getTick();
     char text[40], freq[16];
 
@@ -3085,7 +3106,11 @@ void _ui_drawYsfMain(ui_state_t *ui_state, bool memory)
  */
 void _ui_drawYsfRecent(ui_state_t *ui_state)
 {
-    struct ysfStatus ys;
+#ifdef CONFIG_YSF_SECTION
+    static struct ysfStatus ys __attribute__((section(CONFIG_YSF_SECTION)));
+#else
+    static struct ysfStatus ys;
+#endif
     long long now = getTick();
 
     ysf_getStatus(&ys);

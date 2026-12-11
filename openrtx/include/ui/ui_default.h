@@ -770,6 +770,8 @@ uint8_t _ui_settingsItemAt(uint8_t row, uint8_t mode);
 #ifdef CONFIG_DMR_RX
 extern const char *settings_dmr_items[];
 extern const uint8_t settings_dmr_num;
+#endif
+#ifdef CONFIG_NXDN_RX
 extern const uint8_t settings_nxdn_num;
 #endif
 #ifdef CONFIG_P25

@@ -261,18 +261,23 @@ void _ui_drawMenuList(uint8_t selected, int (*getCurrentEntry)(char *buf, uint8_
     }
 }
 
-void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
-                           int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index),
-                           int (*getCurrentValue)(char *buf, uint8_t max_len, uint8_t index))
+void _ui_drawMenuListValueMax(ui_state_t* ui_state, uint8_t selected,
+                              uint8_t max_rows,
+                              int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index),
+                              int (*getCurrentValue)(char *buf, uint8_t max_len, uint8_t index))
 {
     point_t pos = layout.line1_pos;
     // Number of menu entries that fit in the screen height
     uint8_t entries_in_screen = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
+    if ((max_rows > 0) && (entries_in_screen > max_rows))
+        entries_in_screen = max_rows;
     uint8_t scroll = _ui_listFirst(selected, entries_in_screen, 0);
     char entry_buf[MAX_ENTRY_LEN] = "";
     char value_buf[MAX_ENTRY_LEN] = "";
     color_t text_color = color_white;
-    for(int item=0, result=0; (result == 0) && (pos.y < CONFIG_SCREEN_HEIGHT); item++)
+    for(int item=0, result=0;
+        (result == 0) && (pos.y < CONFIG_SCREEN_HEIGHT) && (item < entries_in_screen);
+        item++)
     {
         // Call function pointer to get current menu entry string
         result = (*getCurrentEntry)(entry_buf, sizeof(entry_buf), item+scroll);
@@ -311,6 +316,14 @@ void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
             pos.y += layout.menu_h;
         }
     }
+}
+
+void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
+                           int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index),
+                           int (*getCurrentValue)(char *buf, uint8_t max_len, uint8_t index))
+{
+    _ui_drawMenuListValueMax(ui_state, selected, 0, getCurrentEntry,
+                             getCurrentValue);
 }
 
 void _ui_freqTyped(char *buf, const ui_state_t *ui)
@@ -3135,8 +3148,9 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
     char sql[8]    = "";
     const char *mode = "";
 
-    uint16_t t = ctcss_tone[ch->fm.txTone];
-    sniprintf(tone, sizeof(tone), "%u.%u", t / 10, t % 10);
+    if(fm)
+        _ui_toneName(tone, sizeof(tone), ch->fm.txTone, ch->txDcs,
+                     ch->txDcsInv);
     sniprintf(width, sizeof(width), "%s",
               (ch->bandwidth == BW_25) ? "25k" : "12.5k");
 #ifdef CONFIG_DMR_RX
@@ -3257,9 +3271,11 @@ bool _ui_drawMacroMenu(ui_state_t* ui_state)
 
             gfx_print(layout.line1_pos, layout.top_font, TEXT_ALIGN_LEFT,
                       color_white, encdec_str);
-            uint16_t tone = ctcss_tone[last_state.channel.fm.txTone];
+            char toneStr[12];
+            _ui_toneName(toneStr, sizeof(toneStr), last_state.channel.fm.txTone,
+                         last_state.channel.txDcs, last_state.channel.txDcsInv);
             gfx_print(layout.line1_pos, layout.top_font, TEXT_ALIGN_LEFT,
-                      color_white, "       %d.%d", (tone / 10), (tone % 10));
+                      color_white, "       %s", toneStr);
 #if defined(CONFIG_UI_NO_KEYBOARD)
         if (ui_state->macro_menu_selected == 1)
 #endif // CONFIG_UI_NO_KEYBOARD

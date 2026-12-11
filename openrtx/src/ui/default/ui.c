@@ -1413,6 +1413,11 @@ static bool _ui_tetraKeys(kbd_msg_t msg)
 }
 #endif
 
+#if defined(CONFIG_DMR_TX) || defined(CONFIG_P25_TX) || defined(CONFIG_YSF_TX) \
+    || defined(CONFIG_DSTAR_TX) || defined(CONFIG_NXDN_TX)
+static void _ui_changeFmSetting(uint8_t item, int step);
+#endif
+
 #ifdef CONFIG_DMR_RX
 /* In ui_modes.c and ui_menu.c */
 extern void _ui_drawDmrRecent(ui_state_t *ui_state);
@@ -1427,11 +1432,6 @@ static void _ui_dmrApplySettings(void)
     dmrStatus_setFilter(state.settings.dmrSlotFilter,
                         state.settings.dmrColourCode);
 }
-
-#if defined(CONFIG_DMR_TX) || defined(CONFIG_P25_TX) || defined(CONFIG_YSF_TX) \
-    || defined(CONFIG_DSTAR_TX)
-static void _ui_changeFmSetting(uint8_t item, int step);
-#endif
 
 #ifdef CONFIG_DMR_TX
 /** An ID or talkgroup one up or down, from 1 to DMR_TX_ID_MAX around */
@@ -1934,7 +1934,11 @@ static bool _ui_ysfKeys(kbd_msg_t msg)
         return false;
     }
     if (msg.keys & KEY_STAR) {
-        struct ysfStatus ys;
+#ifdef CONFIG_YSF_SECTION
+        static struct ysfStatus ys __attribute__((section(CONFIG_YSF_SECTION)));
+#else
+        static struct ysfStatus ys;
+#endif
         ysf_getStatus(&ys);
         uint8_t cur = (state.channel.ysf.rxDgId != 0)
                           ? state.channel.ysf.rxDgId
@@ -3335,6 +3339,16 @@ static void _ui_rscanStep(int dir, long long now, bool *sync_rtx)
             cur = lo;
         else
             cur += step;
+        if(!_ui_freq_check_limits(cur))
+        {
+            const hwInfo_t *hw = platform_getHwInfo();
+            uint32_t uhfMin = (hw != NULL && hw->uhf_band)
+                                  ? (uint32_t)hw->uhf_minFreq * 1000000U : 0;
+            if((uhfMin != 0) && (cur < uhfMin) && (uhfMin <= hi))
+                cur = uhfMin;
+            else
+                cur = lo;
+        }
     }
     else
     {
@@ -3342,6 +3356,16 @@ static void _ui_rscanStep(int dir, long long now, bool *sync_rtx)
             cur = hi;
         else
             cur -= step;
+        if(!_ui_freq_check_limits(cur))
+        {
+            const hwInfo_t *hw = platform_getHwInfo();
+            uint32_t vhfMax = (hw != NULL && hw->vhf_band)
+                                  ? (uint32_t)hw->vhf_maxFreq * 1000000U : 0;
+            if((vhfMax != 0) && (cur > vhfMax) && (vhfMax >= lo))
+                cur = vhfMax;
+            else
+                cur = hi;
+        }
     }
 
     state.channel.rx_frequency = cur;
@@ -3489,12 +3513,15 @@ static void _ui_aprsSendBeacon(long long now)
 #define DW_DWELL_MS    120
 #define DW_HANG_MS     1500
 
+bool ui_dwActive(void)
+{
+    return ui_state.dw_active;
+}
+
 static void _ui_dwRestore(bool *sync_rtx)
 {
     if(!ui_state.dw_active)
         return;
-    state.channel.rx_frequency = ui_state.dw_saved_rx;
-    state.channel.tx_frequency = ui_state.dw_saved_tx;
     ui_state.dw_active = false;
     ui_state.dw_holding = false;
     ui_state.dw_tick = getTick();
@@ -3505,10 +3532,16 @@ static bool _ui_dwCanRun(void)
 {
     if(!state.settings.dwEnabled || (state.settings.dwFreq == 0))
         return false;
+    if(!_ui_freq_check_limits(state.settings.dwFreq))
+        return false;
     if((state.ui_screen != MAIN_VFO) && (state.ui_screen != MAIN_MEM))
         return false;
     if(state.channel.mode != OPMODE_FM)
         return false;
+#ifdef CONFIG_UI_FM_SCREEN
+    if(ui_state.ch_entry_digits > 0)
+        return false;
+#endif
     if(platform_getPttStatus() || (rtx_getCurrentStatus().opStatus == TX))
         return false;
 #ifdef CONFIG_SCAN
@@ -3575,10 +3608,6 @@ static void _ui_dwTick(long long now, bool *sync_rtx)
         return;
     }
 
-    ui_state.dw_saved_rx = state.channel.rx_frequency;
-    ui_state.dw_saved_tx = state.channel.tx_frequency;
-    state.channel.rx_frequency = state.settings.dwFreq;
-    state.channel.tx_frequency = state.settings.dwFreq;
     ui_state.dw_active = true;
     ui_state.dw_holding = false;
     ui_state.dw_tick = now;
@@ -3710,7 +3739,7 @@ static void _ui_spectrumTune(bool *sync_rtx)
             vfoOfModeSet[state.channel.mode] = true;
         }
 #endif
-        memset(&state.channel.fm, 0, sizeof(state.channel.fm));
+        memset(&state.channel.m17, 0, sizeof(state.channel.m17));
         state.channel.rxDcs = 0;
         state.channel.txDcs = 0;
         state.channel.rxDcsInv = 0;
@@ -4437,11 +4466,20 @@ static void _ui_memoryKeys(kbd_msg_t msg, bool *sync_rtx)
                 }
                 case MEM_SAVE:
                     if(state.channel.mode != OPMODE_FM)
+                    {
                         ui_state.mem_status = "FM channels only";
-                    else if(memch_save(slot, &state.channel) == 0)
-                        _ui_memoryStatus("Saved to", slot);
+                    }
                     else
-                        ui_state.mem_status = "Write failed";
+                    {
+#ifdef CONFIG_CHEDITS
+                        chedits_cancelSaved(slot);
+                        editedIndex = -1;
+#endif
+                        if(memch_save(slot, &state.channel) == 0)
+                            _ui_memoryStatus("Saved to", slot);
+                        else
+                            ui_state.mem_status = "Write failed";
+                    }
                     _ui_memoryToList();
                     break;
                 case MEM_RENAME:
@@ -4455,6 +4493,10 @@ static void _ui_memoryKeys(kbd_msg_t msg, bool *sync_rtx)
                         ui_state.mem_delete_armed = true;
                         break;
                     }
+#ifdef CONFIG_CHEDITS
+                    chedits_cancelSaved(slot);
+                    editedIndex = -1;
+#endif
                     if(memch_delete(slot) == 0)
                         _ui_memoryStatus("Cleared", slot);
                     else
@@ -4689,13 +4731,16 @@ static inline void _ui_changeM17Can(int variation)
 
 static void _ui_changeVoiceLevel(int variation)
 {
+    uint8_t maxLevel = vp_isLoaded() ? vpHigh : vpBeep;
     if ((state.settings.vpLevel == vpNone && variation < 0) ||
-        (state.settings.vpLevel == vpHigh && variation > 0))
+        (state.settings.vpLevel >= maxLevel && variation > 0))
         {
             return;
         }
 
     state.settings.vpLevel += variation;
+    if (state.settings.vpLevel > maxLevel)
+        state.settings.vpLevel = maxLevel;
 
     // Force these flags to ensure the changes are spoken for levels 1 through 3.
     enum vpQueueFlags flags = vpqInit
@@ -4930,6 +4975,14 @@ static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
     {
         _ui_spectrumLeave(sync_rtx);
         state.ui_screen = ui_state.last_main_state;
+        state.txDisable = false;
+    }
+    #endif
+    #ifdef CONFIG_SCAN
+    if(rscanActive || (state.ui_screen == RANGE_SCAN))
+    {
+        _ui_rscanLeaveRestore(sync_rtx);
+        state.ui_screen = ui_state.rscan_saved_scr;
         state.txDisable = false;
     }
     #endif
@@ -6137,6 +6190,10 @@ static void _ui_cheditActionKeys(kbd_msg_t msg, bool *sync_rtx)
                 break;
 
             case CHEDIT_ACT_SAVE_VFO:
+#ifdef CONFIG_CHEDITS
+                chedits_cancelSaved(slot);
+                editedIndex = -1;
+#endif
                 if(memch_save(slot, &state.channel) == 0)
                     _ui_cheditSetStatus("Saved", (int)slot);
                 else
@@ -6147,6 +6204,17 @@ static void _ui_cheditActionKeys(kbd_msg_t msg, bool *sync_rtx)
             case CHEDIT_ACT_GOTO:
                 if(used)
                 {
+                    if(ui_state.last_main_state == MAIN_VFO)
+                    {
+                        state.vfo_channel = state.channel;
+#ifdef UI_MEMORY_BY_MODE
+                        if(state.channel.mode < ARRAY_SIZE(vfoOfMode))
+                        {
+                            vfoOfMode[state.channel.mode] = state.channel;
+                            vfoOfModeSet[state.channel.mode] = true;
+                        }
+#endif
+                    }
                     uint16_t n = 0;
                     for(uint8_t s = 0; s < slot; s++)
                         if(memch_used(s))
@@ -6160,12 +6228,25 @@ static void _ui_cheditActionKeys(kbd_msg_t msg, bool *sync_rtx)
                         ui_state.last_main_state = MAIN_MEM;
                         state.ui_screen = MAIN_MEM;
                     }
-                    else if(memch_read(slot, &state.channel))
+                    else
                     {
-                        state.vfo_channel = state.channel;
-                        ui_state.last_main_state = MAIN_VFO;
-                        state.ui_screen = MAIN_VFO;
-                        *sync_rtx = true;
+                        channel_t tmp;
+                        if(memch_read(slot, &tmp) && _ui_channel_valid(&tmp))
+                        {
+                            state.channel = tmp;
+                            state.vfo_channel = state.channel;
+#ifdef CONFIG_P25
+                            if(state.channel.mode == OPMODE_P25)
+                                _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+                            if(state.channel.mode == OPMODE_YSF)
+                                _ui_ysfApplySettings();
+#endif
+                            ui_state.last_main_state = MAIN_VFO;
+                            state.ui_screen = MAIN_VFO;
+                            *sync_rtx = true;
+                        }
                     }
                 }
                 break;
@@ -6178,6 +6259,10 @@ static void _ui_cheditActionKeys(kbd_msg_t msg, bool *sync_rtx)
                     ui_state.chedit_delete_armed = true;
                     break;
                 }
+#ifdef CONFIG_CHEDITS
+                chedits_cancelSaved(slot);
+                editedIndex = -1;
+#endif
                 if(memch_delete(slot) == 0)
                     _ui_cheditSetStatus("Cleared", (int)slot);
                 else
@@ -6273,11 +6358,20 @@ static void _ui_cheditFormKeys(kbd_msg_t msg)
         else if(field == CHEDIT_F_SAVE)
         {
             if(!_ui_channel_valid(&ui_chedit_ch))
+            {
                 _ui_cheditSetStatus("Bad freq", -1);
-            else if(memch_save(slot, &ui_chedit_ch) == 0)
-                _ui_cheditSetStatus("Saved", (int)slot);
+            }
             else
-                _ui_cheditSetStatus("Write failed", -1);
+            {
+#ifdef CONFIG_CHEDITS
+                chedits_cancelSaved(slot);
+                editedIndex = -1;
+#endif
+                if(memch_save(slot, &ui_chedit_ch) == 0)
+                    _ui_cheditSetStatus("Saved", (int)slot);
+                else
+                    _ui_cheditSetStatus("Write failed", -1);
+            }
             state.ui_screen = CHEDIT_LIST;
         }
         else
@@ -6840,7 +6934,8 @@ void ui_updateFSM(bool *sync_rtx)
     // drop caused by the RF PA power absorption causes spurious triggers of
     // the low battery alert.
     bool txOngoing = platform_getPttStatus();
-    if(txOngoing && ui_state.dw_active)
+    if((txOngoing || (rtx_getCurrentStatus().opStatus == TX))
+       && ui_state.dw_active)
         _ui_dwRestore(sync_rtx);
 #if !defined(PLATFORM_TTWRPLUS)
     // APRS transmits without PTT
@@ -7948,10 +8043,28 @@ void ui_updateFSM(bool *sync_rtx)
                 else if(msg.keys & KEY_ENTER)
                 {
                     freq_t hz = state.channel.rx_frequency;
+                    if(!_ui_freq_check_limits(hz))
+                        break;
                     uint16_t tone = ui_state.rscan_tone;
                     state.channel = (ui_state.rscan_saved_scr == MAIN_MEM)
                                         ? state.vfo_channel
                                         : ui_state.rscan_saved;
+                    if(state.channel.mode != OPMODE_FM)
+                    {
+#ifdef UI_MEMORY_BY_MODE
+                        if(state.channel.mode < ARRAY_SIZE(vfoOfMode))
+                        {
+                            vfoOfMode[state.channel.mode] = state.channel;
+                            vfoOfModeSet[state.channel.mode] = true;
+                        }
+#endif
+                        memset(&state.channel.m17, 0,
+                               sizeof(state.channel.m17));
+                        state.channel.rxDcs = 0;
+                        state.channel.txDcs = 0;
+                        state.channel.rxDcsInv = 0;
+                        state.channel.txDcsInv = 0;
+                    }
                     state.channel.mode = OPMODE_FM;
                     state.channel.rx_frequency = hz;
                     state.channel.tx_frequency = hz;
