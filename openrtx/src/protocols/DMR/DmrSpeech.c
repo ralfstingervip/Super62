@@ -88,6 +88,8 @@ static long long followLast;
  */
 extern mbe_parms mbeDtcmCur, mbeDtcmPrev, mbeDtcmEnh;
 extern float mbeDtcmAout[FRAME_SAMPLES];
+extern void mbe_openrtxLock(void);
+extern void mbe_openrtxUnlock(void);
 #define curMp mbeDtcmCur
 #define prevMp mbeDtcmPrev
 #define prevMpEnhanced mbeDtcmEnh
@@ -216,6 +218,7 @@ static void decode(struct frame *fr, stream_sample_t *out)
      */
     const mbe_soft_bit(*soft)[24] = (const mbe_soft_bit(*)[24])fr->f;
     int errs;
+    mbe_openrtxLock();
     if (fr->enc) {
         /* The FEC first, then the 49 bits decrypted, then the speech */
         memset(&result, 0, sizeof(result));
@@ -227,6 +230,7 @@ static void decode(struct frame *fr, stream_sample_t *out)
         errs = mbe_processAmbe3600x2450SoftFramef(
             aout, &result, soft, ambeD, &curMp, &prevMp, &prevMpEnhanced);
     }
+    mbe_openrtxUnlock();
 #ifdef __ZEPHYR__
     uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - start);
     if (us > statDecodeUs)
@@ -320,6 +324,7 @@ static volatile bool dropFifo;    /* Set by the decoder, taken by the writer */
 
 static volatile pathId writerPath;
 static volatile bool writerStop;
+static volatile bool writerDone;
 static volatile bool writerOn; /* Its stream is running */
 static volatile bool decoding; /* The decoder has frames to decode */
 
@@ -340,6 +345,8 @@ static bool decodeOne(void)
     stream_sample_t *out =
         &mbeOpenrtxPcmFifo[(fifoHead % PCM_FIFO) * FRAME_SAMPLES];
     decode(&f, out);
+    if (dropRequest)
+        return false;
 #ifdef CONFIG_REPLAY
     replay_record(recMode, out, FRAME_SAMPLES);
 #endif
@@ -398,6 +405,7 @@ static void writerMain(void *a, void *b, void *c)
     (void)b;
     (void)c;
     writeSpeaker();
+    writerDone = true;
 }
 
 static void writerInit(void)
@@ -423,6 +431,7 @@ static void *writerMain(void *arg)
 {
     (void)arg;
     writeSpeaker();
+    writerDone = true;
     return NULL;
 }
 
@@ -457,18 +466,22 @@ static void playBurst(void)
     memset(&live, 0, sizeof(live));
     live.gain = GAIN_START;
     fifoHead = fifoTail = 0;
+    dropRequest = false;
+    dropFifo = false;
     decoding = true;
     for (int i = 0; i < PCM_PREFILL; i++)
         decodeOne(); /* A start, before the speaker runs */
 
     writerPath = path;
     writerStop = false;
+    writerDone = false;
     writerStart();
     platform_ledOn(GREEN);
 
     /* Decode as frames come, until a second without speech or alarm */
     long long lastSound = getTick();
-    while (!stopRequest && audioPath_getStatus(path) == PATH_OPEN) {
+    while (!stopRequest && !writerDone
+           && audioPath_getStatus(path) == PATH_OPEN) {
         if (dropRequest) {
             dropRequest = false;
             flush();
@@ -510,6 +523,10 @@ static void *playback(void *arg)
     k_thread_priority_set(k_current_get(), DMR_SPEECH_PRIORITY);
 #endif
     while (!stopRequest) {
+        if (dropRequest) {
+            dropRequest = false;
+            flush();
+        }
         if (queued() >= PREBUFFER_FRAMES || alertFrames != 0)
             playBurst();
         else
@@ -564,8 +581,11 @@ void dmrSpeech_stop(void)
 
 void dmrSpeech_drop(void)
 {
-    if (running)
-        dropRequest = true;
+    if (!running)
+        return;
+    flush();
+    dropFifo = true;
+    dropRequest = true;
 }
 
 /**
@@ -699,8 +719,10 @@ void dmrSpeech_replayFrame(const char *ambeD, stream_sample_t *out)
     char bits[49];
     memcpy(bits, ambeD, sizeof(bits));
     memset(&result, 0, sizeof(result));
+    mbe_openrtxLock();
     mbe_processAmbe2450Dataf(replayOut, &result, bits, &replayCur, &replayPrev,
                              &replayEnh);
+    mbe_openrtxUnlock();
     toPcm(&replayGain, replayOut, out);
 }
 

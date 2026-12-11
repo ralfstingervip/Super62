@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <float.h>
 #include <string.h>
 #include "protocols/P25/P25Fec.h"
 
@@ -801,24 +802,34 @@ bool p25_trellisDecodeSoft(const float inSyms[98], uint8_t out12[12])
     for (int k = 0; k < 98; k++)
         sym[trellisInterleave[k]] = inSyms[k];
 
-    float metric[4] = { 0.0f, 1e9f, 1e9f, 1e9f };
+    float metric[4] = { 0.0f, FLT_MAX, FLT_MAX, FLT_MAX };
     float nextMetric[4];
     uint8_t trace[49][4];
 
     for (int t = 0; t < 49; t++) {
         float y0 = sym[2 * t];
         float y1 = sym[2 * t + 1];
+        if (y0 > 4.0f)
+            y0 = 4.0f;
+        else if (y0 < -4.0f)
+            y0 = -4.0f;
+        if (y1 > 4.0f)
+            y1 = 4.0f;
+        else if (y1 < -4.0f)
+            y1 = -4.0f;
         int maxNext = (t == 48) ? 1 : 4; /* Flush to state 0 at t = 48 */
 
         for (int ns = 0; ns < 4; ns++) {
-            nextMetric[ns] = 1e9f;
+            nextMetric[ns] = FLT_MAX;
             trace[t][ns] = 0u;
         }
 
         for (int ns = 0; ns < maxNext; ns++) {
-            float best = 1e9f;
+            float best = FLT_MAX;
             uint8_t bestPrev = 0u;
             for (int ps = 0; ps < 4; ps++) {
+                if (metric[ps] >= FLT_MAX * 0.5f)
+                    continue;
                 float e0 = y0 - dibitLevel[trellisPair[ps][ns][0]];
                 float e1 = y1 - dibitLevel[trellisPair[ps][ns][1]];
                 float cost = metric[ps] + e0 * e0 + e1 * e1;

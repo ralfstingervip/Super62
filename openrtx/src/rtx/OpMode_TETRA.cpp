@@ -50,11 +50,18 @@
 /* Samples dropped after starting or retuning: 0.5 s */
 #define SETTLE_SAMPLES (TETRA_DEMOD_IN_RATE / 2)
 
-/* Large state: static, there is only one TETRA mode */
-static int16_t baseband[2 * HALF_SAMPLES];
-static int8_t soft[TETRA_BURST_SOFT_MAX(HALF_SAMPLES)];
-static struct tetraDemod demod;
-static struct tetra_tmo_rx tmo;
+/* Large state: static, there is only one TETRA mode. In PSRAM on the C62
+ * (NOLOAD: initialised in reset() / enable()) to keep SRAM free for Codec2. */
+#ifdef CONFIG_TETRA_SECTION
+#define TETRA_MEMORY __attribute__((section(CONFIG_TETRA_SECTION)))
+#else
+#define TETRA_MEMORY
+#endif
+static int16_t baseband[2 * HALF_SAMPLES] TETRA_MEMORY;
+static int8_t soft[TETRA_BURST_SOFT_MAX(HALF_SAMPLES)] TETRA_MEMORY;
+static struct tetraDemod demod TETRA_MEMORY;
+static struct tetra_tmo_rx tmo TETRA_MEMORY;
+static bool tetraStateReady;
 /*
  * The direct mode receiver: 30 kB, in PSRAM on the C62 (NOLOAD: cleared in
  * resetDmo()). Internal RAM is the DMR/NXDN speech decoder's stack; DMO
@@ -87,7 +94,7 @@ static volatile uint32_t updateMax; /* Longest processing of a block, ms */
 static struct tetraFollow follower;
 static struct tetraFilter filter;
 static uint8_t filterSelection; // tetraIds_selection() applied to filter
-static struct tetraRoam roam;
+static struct tetraRoam roam TETRA_MEMORY;
 static uint8_t searchRequests;  // tetraStatus_searchRequests() handled
 static uint8_t skipRequests;    // tetraStatus_skipRequests() handled
 static uint8_t slots;           // Timeslots libtetra decodes
@@ -884,6 +891,8 @@ void OpMode_TETRA::reset()
     filterSelection = tetraIds_selection();
     tetraFilter_select(&filter, tetraIds_selectedFilter());
     tetraFollow_init(&follower, homeFreq);
+    if (!tetraStateReady)
+        memset(&tmo, 0, sizeof(tmo));
     resync(false);
     crcBase = 0;
     lastCrc = 0;
@@ -892,6 +901,7 @@ void OpMode_TETRA::reset()
 #ifdef CONFIG_TETRA_ROAM
     roamInit(homeFreq);
 #endif
+    tetraStateReady = true;
 #ifdef CONFIG_TETRA_LOG
     tetraLogEvents_reset();
     if (homeFreq != 0)
@@ -1329,6 +1339,11 @@ void OpMode_TETRA::update(rtxStatus_t *const rtx, const bool newCfg)
 
 void tetra_getDiag(struct tetraDiag *out)
 {
+    if (!tetraStateReady) {
+        memset(out, 0, sizeof(*out));
+        out->eqSeed = eqSeed;
+        return;
+    }
     out->crcOk = crcBase + tetra_tmo_crc_ok(&tmo);
     out->realigned = tetra_tmo_realigned(&tmo, NULL);
     out->locked = tetra_tmo_locked(&tmo);

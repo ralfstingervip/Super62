@@ -412,15 +412,14 @@ static void streamBits(struct dstarDemod *d)
                 uint16_t errPct = errSqToPct(d->frameErrSq,
                                              DSTAR_DV_FRAME_BITS);
                 d->symbolError = errPct;
-                bool isSync = false;
+                bool isSyncSlot = (d->voiceSeq == 0u);
 
-                if (d->voiceSeq == 0u) {
+                if (isSyncSlot) {
                     int syncErrs =
                         popcount8((uint8_t)(d->voiceFrame[9]  ^ dstarDataSync[0]))
                       + popcount8((uint8_t)(d->voiceFrame[10] ^ dstarDataSync[1]))
                       + popcount8((uint8_t)(d->voiceFrame[11] ^ dstarDataSync[2]));
                     if (syncErrs <= TRACK_ERRORS) {
-                        isSync          = true;
                         d->missedSyncs  = 0u;
                         d->badErrFrames = 0u;
                         refineDataSync(d, symPos);
@@ -446,7 +445,7 @@ static void streamBits(struct dstarDemod *d)
                 }
 
                 if (d->cb.onVoiceFrame != NULL) {
-                    d->cb.onVoiceFrame(d->voiceFrame, isSync, errPct,
+                    d->cb.onVoiceFrame(d->voiceFrame, isSyncSlot, errPct,
                                        d->inverted, d->ctx);
                 }
                 if (d->state == STATE_SEARCH)

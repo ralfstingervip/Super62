@@ -300,7 +300,7 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
 
     locked = lock;
 
-    if(platform_getPttStatus())
+    if(platform_getPttStatus() && (status->txDisable == 0))
     {
         demodulator.stopBasebandSampling();
         locked = false;

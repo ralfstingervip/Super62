@@ -177,12 +177,13 @@ void dstarFec_viterbiDecodeHeader(const int8_t soft660[DSTAR_HDR_BITS],
      */
     const int32_t INF = 1000000;
     int32_t pm[4] = { 0, INF, INF, INF };
-    uint8_t prevState[330][4];
+    uint8_t prevState[330];
 
     for (size_t k = 0u; k < 330u; k++) {
         int32_t s0 = (int32_t)soft660[2u * k];
         int32_t s1 = (int32_t)soft660[2u * k + 1u];
         int32_t nextPm[4] = { INF, INF, INF, INF };
+        uint8_t packed = 0u;
         uint8_t maxD = (k < 328u) ? 1u : 0u; /* Last 2 bits are flush zeros */
 
         for (uint8_t st = 0u; st < 4u; st++) {
@@ -201,11 +202,13 @@ void dstarFec_viterbiDecodeHeader(const int8_t soft660[DSTAR_HDR_BITS],
 
                 if (cand < nextPm[ns]) {
                     nextPm[ns] = cand;
-                    prevState[k][ns] = st;
+                    packed = (uint8_t)((packed & ~(3u << (2u * ns)))
+                                       | (st << (2u * ns)));
                 }
             }
         }
 
+        prevState[k] = packed;
         for (uint8_t st = 0u; st < 4u; st++)
             pm[st] = nextPm[st];
     }
@@ -216,7 +219,7 @@ void dstarFec_viterbiDecodeHeader(const int8_t soft660[DSTAR_HDR_BITS],
         uint8_t d = (uint8_t)((st >> 1) & 1u);
         if (k < 328 && d != 0u)
             hdr41[(size_t)k >> 3] |= (uint8_t)(1u << (k & 7));
-        st = prevState[k][st];
+        st = (uint8_t)((prevState[k] >> (2u * st)) & 3u);
     }
 }
 
@@ -242,12 +245,30 @@ bool dstarFec_decodeHeader(const int8_t soft660[DSTAR_HDR_BITS],
     if (soft660 == NULL || hdr41 == NULL)
         return false;
 
-    int8_t descr[DSTAR_HDR_BITS];
+    /* Fused PN7 descramble + inverse 24x28/24x27 deinterleave to save 660 B stack */
     int8_t deil[DSTAR_HDR_BITS];
+    uint8_t s = 0x7Fu;
+    for (size_t wire = 0u; wire < DSTAR_HDR_BITS; wire++) {
+        uint8_t pn = (uint8_t)(((s >> 6) ^ (s >> 3)) & 1u);
+        s = (uint8_t)(((s << 1) | pn) & 0x7Fu);
+        int v = (int)soft660[wire];
+        if (pn != 0u) {
+            v = -v;
+            if (v > 127)
+                v = 127;
+        }
+        size_t row, col;
+        if (wire < 336u) {
+            row = wire / 28u;
+            col = wire % 28u;
+        } else {
+            size_t rem = wire - 336u;
+            row = 12u + rem / 27u;
+            col = rem % 27u;
+        }
+        deil[col * 24u + row] = (int8_t)v;
+    }
 
-    memcpy(descr, soft660, sizeof(descr));
-    dstarFec_descrambleHeaderSoft(descr);
-    dstarFec_deinterleaveHeaderSoft(descr, deil);
     dstarFec_viterbiDecodeHeader(deil, hdr41);
     return dstarFec_crc16Check(hdr41, DSTAR_HDR_BYTES);
 }

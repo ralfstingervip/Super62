@@ -88,12 +88,33 @@ bool ax25_decode(const uint8_t *frame, size_t len, ax25_frame_t *out)
     return true;
 }
 
+static bool valid_call(const char *call)
+{
+    if (call == NULL)
+        return false;
+
+    size_t len = strlen(call);
+    while (len > 0 && call[len - 1] == ' ')
+        len--;
+    if (len == 0 || len > 6)
+        return false;
+
+    for (size_t i = 0; i < len; i++) {
+        char c = call[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+               || (c >= '0' && c <= '9');
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
 static void encode_addr(uint8_t *out, const char *call, uint8_t ssid,
                         bool cmd, bool last)
 {
     size_t i = 0;
 
-    while ((i < 6) && (call[i] != '\0')) {
+    while ((i < 6) && (call[i] != '\0') && (call[i] != ' ')) {
         char c = call[i];
         if ((c >= 'a') && (c <= 'z'))
             c = (char)(c - 'a' + 'A');
@@ -116,12 +137,13 @@ size_t ax25_encodeUi(const char *dst, uint8_t dstSsid,
                      const char *info,
                      uint8_t *out, size_t outCap)
 {
-    if ((dst == NULL) || (dst[0] == '\0') || (dst[0] == ' ')
-        || (src == NULL) || (src[0] == '\0') || (src[0] == ' ')
-        || (out == NULL))
+    if (!valid_call(dst) || !valid_call(src) || (dstSsid > 15u)
+        || (srcSsid > 15u) || (out == NULL))
         return 0;
 
     bool hasDigi = (digi != NULL) && (digi[0] != '\0') && (digi[0] != ' ');
+    if (hasDigi && (!valid_call(digi) || (digiSsid > 15u)))
+        return 0;
     size_t nAddr = hasDigi ? 3u : 2u;
     size_t infoLen = (info != NULL) ? strlen(info) : 0u;
     size_t total = nAddr * 7u + 2u + infoLen;

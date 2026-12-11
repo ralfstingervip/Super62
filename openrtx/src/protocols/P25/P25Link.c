@@ -129,6 +129,14 @@ static enum p25DemodAction enterDrain(struct p25Link *l)
 
 static void parseLcWord(struct p25Link *l, const uint8_t lc[9])
 {
+    /* TIA-102.AABF: bit 7 is Protect Flag (PF), bit 6 is Implicit/Explicit SF */
+    if ((lc[0] & 0x80u) != 0u) {
+        l->call.encrypted = true;
+        l->call.encKnown = true;
+        return;
+    }
+
+    bool implicit = (lc[0] & 0x40u) != 0u;
     uint8_t lco = lc[0] & 0x3Fu;
     uint8_t mfid = lc[1];
 
@@ -137,7 +145,7 @@ static void parseLcWord(struct p25Link *l, const uint8_t lc[9])
     l->call.mfid = mfid;
     l->call.lateEntry = !l->seenHdu;
 
-    if (lco == 0x00u && mfid == 0x00u) {
+    if (!implicit && lco == 0x00u && mfid == 0x00u) {
         /* Group Voice Channel User */
         uint8_t opts = lc[2];
         uint16_t tgid = (uint16_t)(((uint16_t)lc[4] << 8) | lc[5]);
@@ -153,7 +161,7 @@ static void parseLcWord(struct p25Link *l, const uint8_t lc[9])
             l->call.encrypted = true;
         l->call.encKnown = true;
         l->call.ids = true;
-    } else if (lco == 0x03u && mfid == 0x00u) {
+    } else if (!implicit && lco == 0x03u && mfid == 0x00u) {
         /* Unit-to-Unit Voice Channel User */
         uint8_t opts = lc[2];
         uint32_t dst = ((uint32_t)lc[3] << 16)
@@ -329,6 +337,9 @@ static enum p25DemodAction handleNid(struct p25Link *l, uint8_t dibit)
 
     switch (l->duid) {
         case P25_DUID_HDU:
+            /* Clear any prior call's encKnown/algId immediately so a failed
+             * HDU RS decode cannot inherit clear-call state into LDU1/LDU2 */
+            resetCallMeta(l);
             l->state = LINK_HDU;
             return P25_DEMOD_CONTINUE;
 

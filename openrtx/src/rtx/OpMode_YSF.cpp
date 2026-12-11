@@ -467,11 +467,15 @@ static bool txNext(const rtxStatus_t *rtx)
 {
     if (txHalf == 0u && !txNextFrame(rtx))
         return false;
-    if (txIdle == NULL)
+    if (txIdle == NULL) {
+        txFailed = true;
         return false;
+    }
     ysfMod_half(&txMod, &txFrame[480u * txHalf], txIdle);
-    if (!outputStream_sync(txStream, true))
+    if (!outputStream_sync(txStream, true)) {
+        txFailed = true;
         return false;
+    }
     txIdle = outputStream_getIdleBuffer(txStream);
     txHalf ^= 1u;
     return true;
@@ -703,7 +707,7 @@ void OpMode_YSF::update(rtxStatus_t *const rtx, const bool newCfg)
         startRx = false;
     }
 
-    if ((newCfg || freq == 0u) && rtx->rxFrequency != freq) {
+    if (rtx->rxFrequency != freq) {
         freq = rtx->rxFrequency;
         reset();
     }

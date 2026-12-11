@@ -74,7 +74,12 @@
  * Large state: static, there is only one DMR mode. The sample buffer is
  * also NXDN's (OpMode_NXDN.cpp): one mode runs at a time, and RAM is short
  */
+#ifdef CONFIG_DMR_SECTION
+int16_t dmrBaseband[2 * HALF_SAMPLES]
+    __attribute__((section(CONFIG_DMR_SECTION), aligned(4)));
+#else
 int16_t dmrBaseband[2 * HALF_SAMPLES] __attribute__((aligned(4)));
+#endif
 #define baseband dmrBaseband
 #ifdef CONFIG_DMR_SECTION
 static struct dmrLink receiver __attribute__((section(CONFIG_DMR_SECTION)));
@@ -792,11 +797,15 @@ static bool txNext(const rtxStatus_t *rtx)
         return false;
     }
 
-    if (txIdle == NULL)
+    if (txIdle == NULL) {
+        txFailed = true;
         return false;
+    }
     dmrMod_period(&txMod, bits, txIdle);
-    if (!outputStream_sync(txStream, true))
+    if (!outputStream_sync(txStream, true)) {
+        txFailed = true;
         return false;
+    }
     txIdle = outputStream_getIdleBuffer(txStream);
     long long now = getTick();
     if (txLast != 0 && now - txLast > txGapMax)
@@ -831,6 +840,7 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
             if (txWanted(rtx)) {
                 stopSampling();
                 dmrLink_reset(&receiver);
+                platform_ledOff(GREEN);
                 rtx->opStatus = TX;
                 startTx = true;
                 return;
@@ -895,7 +905,7 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
     }
 
     /* A new frequency: a new signal */
-    if ((newCfg || freq == 0) && rtx->rxFrequency != freq) {
+    if (rtx->rxFrequency != freq) {
         freq = rtx->rxFrequency;
         reset();
     }

@@ -207,7 +207,12 @@ void OpMode_FM::disable()
 #define LOCAL_MAX_SAMPLES (LOCAL_RATE * 3 / 10)
 
 /* The sound being played, shared by all of them */
+#ifdef CONFIG_FM_SOUND_SECTION
+static int16_t localSound[LOCAL_MAX_SAMPLES]
+    __attribute__((section(CONFIG_FM_SOUND_SECTION)));
+#else
 static int16_t localSound[LOCAL_MAX_SAMPLES];
+#endif
 
 /**
  * Play a sound in the radio's own speaker, blocking until it ends.

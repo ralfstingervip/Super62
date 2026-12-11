@@ -723,9 +723,19 @@ struct p25TrunkAction p25Trunk_onTsbk(struct p25Trunk *t,
     }
     if (mfid == MFID_MOTO && op == OP_MOT_GRG_DEL) {
         uint16_t sg = readU16(tsbk + 2);
-        patchDel(t, sg, readU16(tsbk + 4));
-        patchDel(t, sg, readU16(tsbk + 6));
-        patchDel(t, sg, readU16(tsbk + 8));
+        uint16_t g1 = readU16(tsbk + 4);
+        uint16_t g2 = readU16(tsbk + 6);
+        uint16_t g3 = readU16(tsbk + 8);
+        if (g1 == 0u && g2 == 0u && g3 == 0u) {
+            patchDel(t, sg, 0u);
+        } else {
+            if (g1 != 0u)
+                patchDel(t, sg, g1);
+            if (g2 != 0u)
+                patchDel(t, sg, g2);
+            if (g3 != 0u)
+                patchDel(t, sg, g3);
+        }
         return noAction();
     }
 

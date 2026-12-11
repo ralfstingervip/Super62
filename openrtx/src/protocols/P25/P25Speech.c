@@ -57,6 +57,8 @@ void mbe_openrtxInitOnce(void);
 
 extern mbe_parms mbeDtcmCur, mbeDtcmPrev, mbeDtcmEnh;
 extern float mbeDtcmAout[FRAME_SAMPLES];
+extern void mbe_openrtxLock(void);
+extern void mbe_openrtxUnlock(void);
 extern uint8_t mbeOpenrtxThreadStack[THREAD_STACK];
 extern k_thread_stack_t mbeOpenrtxWriterStack[];
 extern const size_t mbeOpenrtxWriterStackSize;
@@ -98,6 +100,7 @@ static volatile bool dropFifo;
 
 static volatile pathId writerPath;
 static volatile bool writerStop;
+static volatile bool writerDone;
 static struct k_thread writer;
 
 static volatile uint16_t alertFrames;
@@ -189,9 +192,11 @@ static void decodeFrame(const struct p25SpeechFrame *fr, stream_sample_t *out)
     memset(&result, 0, sizeof(result));
 
     uint32_t start = k_cycle_get_32();
+    mbe_openrtxLock();
     int errs = mbe_processImbe7200x4400SoftFramef(
         mbeDtcmAout, &result, soft, imbeD, &mbeDtcmCur, &mbeDtcmPrev,
         &mbeDtcmEnh);
+    mbe_openrtxUnlock();
     uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - start);
     if (us > statDecodeUs)
         statDecodeUs = us;
@@ -242,6 +247,8 @@ static bool decodeOne(void)
     stream_sample_t *out =
         &mbeOpenrtxPcmFifo[(fifoHead % PCM_FIFO) * FRAME_SAMPLES];
     decodeFrame(&fr, out);
+    if (dropRequest)
+        return false;
 #ifdef CONFIG_REPLAY
     replay_record(OPMODE_P25, out, FRAME_SAMPLES);
 #endif
@@ -290,6 +297,7 @@ static void writerMain(void *a, void *b, void *c)
     (void)b;
     (void)c;
     writeSpeaker();
+    writerDone = true;
 }
 
 static void writerStart(void)
@@ -321,6 +329,7 @@ static void playBurst(void)
     live.gain = GAIN_START;
     fifoHead = 0u;
     fifoTail = 0u;
+    dropRequest = false;
     dropFifo = false;
 
     for (unsigned i = 0u; i < PCM_PREFILL; i++)
@@ -328,11 +337,13 @@ static void playBurst(void)
 
     writerPath = path;
     writerStop = false;
+    writerDone = false;
     writerStart();
     platform_ledOn(GREEN);
 
     long long lastSound = getTick();
-    while (!stopRequest && audioPath_getStatus(path) == PATH_OPEN) {
+    while (!stopRequest && !writerDone
+           && audioPath_getStatus(path) == PATH_OPEN) {
         if (dropRequest) {
             dropRequest = false;
             flushQueue();
@@ -365,6 +376,10 @@ static void *playback(void *arg)
     (void)arg;
     k_thread_priority_set(k_current_get(), P25_SPEECH_PRIORITY);
     while (!stopRequest) {
+        if (dropRequest) {
+            dropRequest = false;
+            flushQueue();
+        }
         if (queued() >= PREBUFFER_FRAMES || alertFrames != 0u)
             playBurst();
         else
@@ -432,6 +447,7 @@ void p25Speech_drop(void)
     if (!running)
         return;
     flushQueue();
+    dropFifo = true;
     dropRequest = true;
 }
 

@@ -374,7 +374,6 @@ static bool txBegin(const rtxStatus_t *rtx)
     dstarMod_init(&txMod, dev);
 
     memset(&txCall, 0, sizeof(txCall));
-    txCall.flag1 = 0u;
     txCall.flag2 = 0u;
     txCall.flag3 = 0u;
     dstarTx_callsign8(state.settings.callsign, "N0CALL  ", txCall.my);
@@ -382,6 +381,11 @@ static bool txBegin(const rtxStatus_t *rtx)
     dstarTx_callsign8(state.settings.dstarTxUr, "CQCQCQ  ", txCall.ur);
     dstarTx_callsign8(state.settings.dstarTxRpt1, "        ", txCall.rpt1);
     dstarTx_callsign8(state.settings.dstarTxRpt2, "        ", txCall.rpt2);
+    /* JARL D-STAR §4.2.2.1: Flag 1 bit 6 (0x40) = Repeater Communication */
+    txCall.flag1 = (memcmp(txCall.rpt1, "        ", 8u) != 0
+                    && memcmp(txCall.rpt1, "DIRECT  ", 8u) != 0)
+                       ? 0x40u
+                       : 0x00u;
     dstarTx_text20(NULL, txCall.text);
     dstarTx_buildHeaderBytes(txHdrBytes, &txCall);
 
@@ -622,12 +626,19 @@ void OpMode_DSTAR::disable()
     dstarStatus_reset(0u);
 }
 
-void OpMode_DSTAR::startSampling()
+bool OpMode_DSTAR::startSampling()
 {
     basebandPath = audioPath_request(SOURCE_RTX, SINK_MCU, PRIO_RX);
+    if (basebandPath < 0)
+        return false;
     basebandId = audioStream_start(basebandPath, baseband, 2 * HALF_SAMPLES,
                                    DSTAR_SAMPLE_RATE,
                                    STREAM_INPUT | BUF_CIRC_DOUBLE);
+    if (basebandId < 0) {
+        stopSampling();
+        return false;
+    }
+    return true;
 }
 
 void OpMode_DSTAR::stopSampling()
@@ -689,6 +700,19 @@ void OpMode_DSTAR::update(rtxStatus_t *const rtx, const bool newCfg)
 
 #ifdef CONFIG_DSTAR_TX
         case TX:
+            if (rtx->txDisable || (!startTx && newCfg && rtx->txFrequency != txFreq)) {
+                startTx  = false;
+                txFailed = true;
+                if (txActive) {
+                    txEnd();
+                    dstarSpeech_start();
+                    platform_ledOff(RED);
+                }
+                rtx->opStatus = OFF;
+                startRx = true;
+                settle = SETTLE_SAMPLES;
+                return;
+            }
             if (startTx) {
                 startTx = false;
 #if defined(CONFIG_ROGER_BEEP) && defined(CONFIG_DMR_TX)
@@ -709,17 +733,9 @@ void OpMode_DSTAR::update(rtxStatus_t *const rtx, const bool newCfg)
                     return;
                 }
             }
-            if (rtx->txDisable || (newCfg && rtx->txFrequency != txFreq)) {
-                txFailed = true;
-                txEnd();
-                dstarSpeech_start();
-                platform_ledOff(RED);
-                rtx->opStatus = OFF;
-                startRx = true;
-                settle = SETTLE_SAMPLES;
-                return;
-            }
             if (!txNext(rtx)) {
+                if (!txEotQueued)
+                    txFailed = true;
                 txEnd();
                 dstarSpeech_start();
                 platform_ledOff(RED);
@@ -737,12 +753,15 @@ void OpMode_DSTAR::update(rtxStatus_t *const rtx, const bool newCfg)
     }
 
     if (startRx) {
-        startSampling();
+        if (!startSampling()) {
+            sleepFor(0, 10);
+            return;
+        }
         radio_enableRx();
         startRx = false;
     }
 
-    if ((newCfg || freq == 0u) && rtx->rxFrequency != freq) {
+    if (rtx->rxFrequency != freq) {
         freq = rtx->rxFrequency;
         reset();
     }

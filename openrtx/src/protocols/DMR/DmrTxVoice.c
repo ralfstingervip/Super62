@@ -519,51 +519,57 @@ static bool startCommon(enum txVoiceCodec mode)
     mbe_openrtxInitOnce();
 #endif
     codecMode = mode;
+    switch (mode) {
+        case CODEC_IMBE4400:
 #ifdef CONFIG_P25_TX_VOICE
-    if (mode == CODEC_IMBE4400) {
-        if (imbeEncoderFailed)
-            return false;
-        if (imbeEncoder == NULL) {
-            imbeEncoder = mbe_imbe4400EncoderAlloc();
+            if (imbeEncoderFailed)
+                return false;
             if (imbeEncoder == NULL) {
-                imbeEncoderFailed = true;
-                return false;
+                imbeEncoder = mbe_imbe4400EncoderAlloc();
+                if (imbeEncoder == NULL) {
+                    imbeEncoderFailed = true;
+                    return false;
+                }
             }
-        }
-        mbe_imbe4400EncoderReset(imbeEncoder);
-    } else
+            mbe_imbe4400EncoderReset(imbeEncoder);
+            break;
 #else
-    if (mode == CODEC_IMBE4400)
-        return false;
+            return false;
 #endif
+        case CODEC_AMBE2400:
 #ifdef CONFIG_DSTAR_TX_VOICE
-    if (mode == CODEC_AMBE2400) {
-        if (dstarEncoderFailed)
-            return false;
-        if (dstarEncoder == NULL) {
-            dstarEncoder = mbe_ambe2400EncoderAlloc();
+            if (dstarEncoderFailed)
+                return false;
             if (dstarEncoder == NULL) {
-                dstarEncoderFailed = true;
-                return false;
+                dstarEncoder = mbe_ambe2400EncoderAlloc();
+                if (dstarEncoder == NULL) {
+                    dstarEncoderFailed = true;
+                    return false;
+                }
             }
-        }
-        mbe_ambe2400EncoderReset(dstarEncoder);
-    } else
+            mbe_ambe2400EncoderReset(dstarEncoder);
+            break;
 #else
-    if (mode == CODEC_AMBE2400)
-        return false;
-#endif
-    {
-        if (encoderFailed)
             return false;
-        if (encoder == NULL) {
-            encoder = mbe_ambe2450EncoderAlloc();
-            if (encoder == NULL) {
-                encoderFailed = true;
+#endif
+        case CODEC_AMBE2450:
+#if defined(CONFIG_DMR_VOICE) || defined(CONFIG_YSF_VOICE)
+            if (encoderFailed)
                 return false;
+            if (encoder == NULL) {
+                encoder = mbe_ambe2450EncoderAlloc();
+                if (encoder == NULL) {
+                    encoderFailed = true;
+                    return false;
+                }
             }
-        }
-        mbe_ambe2450EncoderReset(encoder);
+            mbe_ambe2450EncoderReset(encoder);
+            break;
+#else
+            return false;
+#endif
+        default:
+            return false;
     }
     mbe_initMbeParms(&curMp, &prevMp, &prevMpEnhanced);
 

@@ -420,6 +420,11 @@ static bool txWanted(const rtxStatus_t *rtx)
         && !trunk.away;
 }
 
+#ifdef __ZEPHYR__
+static int txPrio;
+static bool txPrioRaised;
+#endif
+
 /** Start a call: the transmitter on, the modulator's output stream open */
 static bool txBegin(const rtxStatus_t *rtx)
 {
@@ -446,6 +451,13 @@ static bool txBegin(const rtxStatus_t *rtx)
     txDone = false;
     txStart = getTick();
     txFreq = rtx->txFrequency;
+#ifdef __ZEPHYR__
+    if (!txPrioRaised) {
+        txPrio = k_thread_priority_get(k_current_get());
+        k_thread_priority_set(k_current_get(), txPrio - 1);
+        txPrioRaised = true;
+    }
+#endif
 
     memset(dmrTxBuffer, 0, sizeof(dmrTxBuffer));
     /* Release shared PSRAM speech stack/DTCM before starting TX encoder */
@@ -482,6 +494,12 @@ static void txEnd(void)
     txIdle = NULL;
     radio_disableRtx();
     dmrTxVoice_stop();
+#ifdef __ZEPHYR__
+    if (txPrioRaised) {
+        k_thread_priority_set(k_current_get(), txPrio);
+        txPrioRaised = false;
+    }
+#endif
     uint32_t frames, underruns, encodeUs;
     dmrTxVoice_stats(&frames, &underruns, &encodeUs);
     NLOG("nxdn tx off: %u frames, %lu ms; speech %lu frames, %u voice "
@@ -545,11 +563,15 @@ static bool txNext(const rtxStatus_t *rtx)
 {
     if (txHalf == 0 && !txNextFrame(rtx))
         return false;
-    if (txIdle == NULL)
+    if (txIdle == NULL) {
+        txFailed = true;
         return false;
+    }
     nxdnMod_period(&txMod, &txFrame[192 * txHalf], txIdle);
-    if (!outputStream_sync(txStream, true))
+    if (!outputStream_sync(txStream, true)) {
+        txFailed = true;
         return false;
+    }
     txIdle = outputStream_getIdleBuffer(txStream);
     txHalf ^= 1;
     return true;
@@ -615,6 +637,7 @@ void OpMode_NXDN::reset()
 static int rxPrio;
 static bool rxPrioRaised;
 #endif
+static bool cfgPending;
 
 void OpMode_NXDN::enable()
 {
@@ -626,6 +649,7 @@ void OpMode_NXDN::enable()
     }
     freq = 0;
     homeFreq = 0;
+    cfgPending = false;
     reset();
     startRx = true;
 #ifdef CONFIG_NXDN_TX
@@ -863,6 +887,9 @@ void OpMode_NXDN::follow()
 
 void OpMode_NXDN::update(rtxStatus_t *const rtx, const bool newCfg)
 {
+    if (newCfg)
+        cfgPending = true;
+
     switch (rtx->opStatus) {
         case OFF:
             radio_disableRtx();
@@ -885,6 +912,7 @@ void OpMode_NXDN::update(rtxStatus_t *const rtx, const bool newCfg)
             if (txWanted(rtx)) {
                 stopSampling();
                 nxdnLink_reset(&receiver);
+                platform_ledOff(GREEN);
                 rtx->opStatus = TX;
                 startTx = true;
                 return;
@@ -954,11 +982,13 @@ void OpMode_NXDN::update(rtxStatus_t *const rtx, const bool newCfg)
      * following a call, back to its traffic channel
      */
     rtxCfg = rtx;
-    if ((newCfg || homeFreq == 0) && rtx->rxFrequency != homeFreq) {
+    bool applyCfg = cfgPending;
+    cfgPending = false;
+    if ((applyCfg || homeFreq == 0) && rtx->rxFrequency != homeFreq) {
         homeFreq = rtx->rxFrequency;
         freq = homeFreq;
         reset();
-    } else if (newCfg && freq != 0 && rtx->rxFrequency != freq) {
+    } else if (applyCfg && freq != 0 && rtx->rxFrequency != freq) {
         rtx->rxFrequency = freq;
         radio_updateConfiguration();
     }

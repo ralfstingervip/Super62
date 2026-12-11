@@ -2407,3 +2407,92 @@ TEST_CASE("P25 TX C4FM pulse ISI and 4FSK eye opening", "[p25][tx]")
     double eyeOpening = 1.0 - 3.0 * sumIsi;
     REQUIRE(eyeOpening > 0.80);
 }
+
+TEST_CASE("P25 Motorola GRG_DEL zero-padded slots do not wipe patch", "[p25][trunk]")
+{
+    struct p25Trunk tr;
+    p25Trunk_init(&tr, 851012500u);
+
+    auto findPatch = [&](uint16_t member) -> uint16_t {
+        for (size_t i = 0; i < P25_TRUNK_MAX_PATCHES; i++) {
+            if (tr.patches[i].valid && tr.patches[i].member == member)
+                return tr.patches[i].supergroup;
+        }
+        return 0u;
+    };
+
+    /* Add members 100 and 200 to supergroup 900 */
+    uint8_t addTsbk[12] = { 0 };
+    addTsbk[0] = 0x80u; /* LB=1, op=0x00 (OP_MOT_GRG_ADD) */
+    addTsbk[1] = 0x90u; /* MFID_MOTO */
+    addTsbk[2] = 0x03u; addTsbk[3] = 0x84u; /* sg = 900 */
+    addTsbk[4] = 0x00u; addTsbk[5] = 0x64u; /* g1 = 100 */
+    addTsbk[6] = 0x00u; addTsbk[7] = 0xC8u; /* g2 = 200 */
+    p25Trunk_onTsbk(&tr, addTsbk, 1000LL);
+    REQUIRE(findPatch(100u) == 900u);
+    REQUIRE(findPatch(200u) == 900u);
+
+    /* Delete member 100 with zero-padded GA2/GA3 -> 200 must survive! */
+    uint8_t delOne[12] = { 0 };
+    delOne[0] = 0x81u; /* LB=1, op=0x01 (OP_MOT_GRG_DEL) */
+    delOne[1] = 0x90u;
+    delOne[2] = 0x03u; delOne[3] = 0x84u; /* sg = 900 */
+    delOne[4] = 0x00u; delOne[5] = 0x64u; /* g1 = 100, g2=0, g3=0 */
+    p25Trunk_onTsbk(&tr, delOne, 1100LL);
+    REQUIRE(findPatch(100u) == 0u);
+    REQUIRE(findPatch(200u) == 900u);
+
+    /* All-zero member slots still delete the entire supergroup */
+    uint8_t delAll[12] = { 0 };
+    delAll[0] = 0x81u;
+    delAll[1] = 0x90u;
+    delAll[2] = 0x03u; delAll[3] = 0x84u; /* sg = 900, g1=g2=g3=0 */
+    p25Trunk_onTsbk(&tr, delAll, 1200LL);
+    REQUIRE(findPatch(200u) == 0u);
+}
+
+TEST_CASE("P25 Trellis soft decode handles huge impulse spike", "[p25][fec]")
+{
+    uint8_t in[12] = { 0x80u, 0x00u, 0x12u, 0x34u, 0x56u, 0x78u,
+                       0x9Au, 0xBCu, 0xDEu, 0xF0u, 0x00u, 0x00u };
+    uint16_t crc = p25_crc16(in, 10u);
+    in[10] = (uint8_t)(crc >> 8);
+    in[11] = (uint8_t)(crc & 0xFFu);
+
+    /* Encode 12 bytes -> 98 dibits using trellis FSM */
+    static const uint8_t pairTbl[4][4][2] = {
+        { { 0, 2 }, { 3, 0 }, { 0, 1 }, { 3, 3 } },
+        { { 3, 2 }, { 0, 0 }, { 3, 1 }, { 0, 3 } },
+        { { 2, 1 }, { 1, 3 }, { 2, 2 }, { 1, 0 } },
+        { { 1, 1 }, { 2, 3 }, { 1, 2 }, { 2, 0 } }
+    };
+    static const uint8_t il[98] = {
+         0,  1,  8,  9, 16, 17, 24, 25, 32, 33, 40, 41, 48, 49, 56, 57,
+        64, 65, 72, 73, 80, 81, 88, 89, 96, 97,  2,  3, 10, 11, 18, 19,
+        26, 27, 34, 35, 42, 43, 50, 51, 58, 59, 66, 67, 74, 75, 82, 83,
+        90, 91,  4,  5, 12, 13, 20, 21, 28, 29, 36, 37, 44, 45, 52, 53,
+        60, 61, 68, 69, 76, 77, 84, 85, 92, 93,  6,  7, 14, 15, 22, 23,
+        30, 31, 38, 39, 46, 47, 54, 55, 62, 63, 70, 71, 78, 79, 86, 87,
+        94, 95
+    };
+    static const float lvl[4] = { 1.0f, 3.0f, -1.0f, -3.0f };
+    float deil[98];
+    uint8_t st = 0u;
+    for (int t = 0; t < 49; t++) {
+        uint8_t ns = 0u;
+        if (t < 48)
+            ns = (uint8_t)((in[t / 4] >> (6 - 2 * (t % 4))) & 3u);
+        deil[2 * t]     = lvl[pairTbl[st][ns][0]];
+        deil[2 * t + 1] = lvl[pairTbl[st][ns][1]];
+        st = ns;
+    }
+    float wire[98];
+    for (int k = 0; k < 98; k++)
+        wire[k] = deil[il[k]];
+
+    /* Inject a massive 1e6 impulse spike on one symbol */
+    wire[10] = 1e6f;
+    uint8_t out[12] = { 0 };
+    REQUIRE(p25_trellisDecodeSoft(wire, out));
+    REQUIRE(memcmp(in, out, 12u) == 0);
+}

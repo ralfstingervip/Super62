@@ -64,6 +64,8 @@ _Static_assert(offsetof(struct ysfSoftBit, conf)
 
 extern mbe_parms mbeDtcmCur, mbeDtcmPrev, mbeDtcmEnh;
 extern float mbeDtcmAout[FRAME_SAMPLES];
+extern void mbe_openrtxLock(void);
+extern void mbe_openrtxUnlock(void);
 extern uint8_t mbeOpenrtxThreadStack[THREAD_STACK];
 extern k_thread_stack_t mbeOpenrtxWriterStack[];
 extern const size_t mbeOpenrtxWriterStackSize;
@@ -108,6 +110,7 @@ static volatile bool dropRequest;
 
 static volatile pathId writerPath;
 static volatile bool writerStop;
+static volatile bool writerDone;
 static struct k_thread writer;
 
 static unsigned queued(void)
@@ -209,6 +212,7 @@ static void decodeFrame(struct ysfVoiceData *f, stream_sample_t *out)
     uint32_t start = k_cycle_get_32();
     int errs = 0;
 
+    mbe_openrtxLock();
     switch (f->codec) {
         case YSF_CODEC_AMBE2450_D: {
             for (unsigned i = 0u; i < 49u; i++)
@@ -266,6 +270,7 @@ static void decodeFrame(struct ysfVoiceData *f, stream_sample_t *out)
             memset(mbeDtcmAout, 0, sizeof(mbeDtcmAout));
             break;
     }
+    mbe_openrtxUnlock();
 
     uint32_t us = k_cyc_to_us_floor32(k_cycle_get_32() - start);
     if (us > statDecodeUs)
@@ -305,6 +310,8 @@ static bool decodeOne(void)
 
     stream_sample_t *out = &mbeOpenrtxPcmFifo[slot * FRAME_SAMPLES];
     decodeFrame(&f, out);
+    if (dropRequest)
+        return false;
 #ifdef CONFIG_REPLAY
     replay_record(OPMODE_YSF, out, FRAME_SAMPLES);
 #endif
@@ -353,6 +360,7 @@ static void writerMain(void *a, void *b, void *c)
     (void)b;
     (void)c;
     writeSpeaker();
+    writerDone = true;
 }
 
 static void writerStart(void)
@@ -382,6 +390,7 @@ static void playBurst(void)
     resetVocoder();
     memset(&live, 0, sizeof(live));
     live.gain = GAIN_START;
+    dropRequest = false;
     k_mutex_lock(&fifoMutex, K_FOREVER);
     fifoHead = 0u;
     fifoTail = 0u;
@@ -392,11 +401,13 @@ static void playBurst(void)
 
     writerPath = path;
     writerStop = false;
+    writerDone = false;
     writerStart();
     platform_ledOn(GREEN);
 
     long long lastSound = getTick();
-    while (!stopRequest && audioPath_getStatus(path) == PATH_OPEN) {
+    while (!stopRequest && !writerDone
+           && audioPath_getStatus(path) == PATH_OPEN) {
         if (dropRequest) {
             dropRequest = false;
             flushQueue();
@@ -427,6 +438,10 @@ static void *playback(void *arg)
     (void)arg;
     k_thread_priority_set(k_current_get(), YSF_SPEECH_PRIORITY);
     while (!stopRequest) {
+        if (dropRequest) {
+            dropRequest = false;
+            flushQueue();
+        }
         if (queued() >= PREBUFFER_FRAMES)
             playBurst();
         else
@@ -493,6 +508,7 @@ void ysfSpeech_drop(void)
     if (!running)
         return;
     flushQueue();
+    resetFifo();
     dropRequest = true;
 }
 

@@ -140,6 +140,7 @@ void p25Status_reset(uint32_t freqHz)
     memset(&status, 0, sizeof(status));
     memcpy(status.recent, recent, sizeof(recent));
     status.nRecent = nRecent;
+    status.recentStopped = true;
     status.tunedHz = freqHz;
     stopped = false;
     filtered = false;

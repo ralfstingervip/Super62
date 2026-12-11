@@ -24,6 +24,8 @@
 #include <mbelib-neo/mbelib.h>
 #ifdef __ZEPHYR__
 #include <zephyr/kernel.h>
+#else
+#include <pthread.h>
 #endif
 
 #ifndef MBE_OPENRTX_LARGE
@@ -64,6 +66,29 @@ void mbe_openrtxResetImbe(void);
 /* In .bss (zeroed at boot): clear uninitialised PSRAM DCT caches once only,
  * avoiding races with concurrent TetraCallRec playback on later mode starts */
 static bool openrtxCachesInited;
+#ifdef __ZEPHYR__
+static K_MUTEX_DEFINE(mbeOpenrtxDecodeMutex);
+#else
+static pthread_mutex_t mbeOpenrtxDecodeMutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
+
+void mbe_openrtxLock(void)
+{
+#ifdef __ZEPHYR__
+    k_mutex_lock(&mbeOpenrtxDecodeMutex, K_FOREVER);
+#else
+    pthread_mutex_lock(&mbeOpenrtxDecodeMutex);
+#endif
+}
+
+void mbe_openrtxUnlock(void)
+{
+#ifdef __ZEPHYR__
+    k_mutex_unlock(&mbeOpenrtxDecodeMutex);
+#else
+    pthread_mutex_unlock(&mbeOpenrtxDecodeMutex);
+#endif
+}
 
 void mbe_openrtxInitOnce(void)
 {

@@ -98,6 +98,8 @@ static uint32_t tsbkBadSeen;
 static bool callMuted;
 static bool emergencyAlerted;
 static bool encLogged;
+static bool trunkSeen;
+static bool cfgPending;
 
 #if defined(__ZEPHYR__) && defined(CONFIG_TETRA_LOG)
 static uint32_t busyCycles;
@@ -276,6 +278,7 @@ static void onEvent(const struct p25Event *ev, void *ctx)
             break;
 
         case P25_EV_TSBK: {
+            trunkSeen = true;
             if (!nacMatchesFilter(ev->nac, true))
                 break;
 #ifdef CONFIG_P25_TRUNK
@@ -290,6 +293,7 @@ static void onEvent(const struct p25Event *ev, void *ctx)
         }
 
         case P25_EV_MBT: {
+            trunkSeen = true;
             if (!nacMatchesFilter(ev->nac, true))
                 break;
 #ifdef CONFIG_P25_TRUNK
@@ -322,14 +326,16 @@ static void onEvent(const struct p25Event *ev, void *ctx)
 #ifdef CONFIG_P25_TRUNK
             if (!isTdulp && p25Trunk_isVoice(&trunk)) {
                 p25Trunk_onVoice(&trunk, now);
-                if (!c.ids && trunk.activeGrant.valid) {
-                    c.ids       = true;
-                    c.group     = trunk.activeGrant.isGroup;
-                    c.tgid      = trunk.activeGrant.tgid;
-                    c.dst       = trunk.activeGrant.isGroup
+                if (trunk.activeGrant.valid) {
+                    if (!c.ids) {
+                        c.ids   = true;
+                        c.group = trunk.activeGrant.isGroup;
+                        c.tgid  = trunk.activeGrant.tgid;
+                        c.dst   = trunk.activeGrant.isGroup
                                       ? trunk.activeGrant.tgid
                                       : trunk.activeGrant.dst;
-                    c.src       = trunk.activeGrant.src;
+                        c.src   = trunk.activeGrant.src;
+                    }
                     c.emergency = c.emergency || trunk.activeGrant.emergency;
                     c.encrypted = c.encrypted || trunk.activeGrant.encrypted;
                 }
@@ -551,9 +557,12 @@ static bool txWanted(const rtxStatus_t *rtx)
     bool keyed = txKeyed(rtx);
     if (!keyed)
         txFailed = false;
-    bool trunkBusy = false;
+    bool trunkBusy = trunkSeen || (receiver.tsbkGood > 0u);
+    if (state.channel.mode == OPMODE_P25
+        && (state.channel.p25.flags & CHLIST_P25_CH_SITE) != 0u)
+        trunkBusy = true;
 #ifdef CONFIG_P25_TRUNK
-    trunkBusy = p25Trunk_isVoice(&trunk) || trunk.trunked
+    trunkBusy = trunkBusy || p25Trunk_isVoice(&trunk) || trunk.trunked
                 || (trunk.state != P25_TRUNK_CONV);
 #endif
 #ifdef CONFIG_CHLIST
@@ -745,11 +754,15 @@ static bool txNext(const rtxStatus_t *rtx)
     if (got < P25_MOD_CHUNK_DIBITS)
         memset(&txChunk[got], 0, P25_MOD_CHUNK_DIBITS - got);
 
-    if (txIdle == NULL)
+    if (txIdle == NULL) {
+        txFailed = true;
         return false;
+    }
     p25Mod_symbols(&txMod, txChunk, P25_MOD_CHUNK_DIBITS, txIdle);
-    if (!outputStream_sync(txStream, true))
+    if (!outputStream_sync(txStream, true)) {
+        txFailed = true;
         return false;
+    }
     txIdle = outputStream_getIdleBuffer(txStream);
 #ifdef CONFIG_TETRA_LOG
     txChunks++;
@@ -789,6 +802,7 @@ void OpMode_P25::reset()
     callMuted = false;
     emergencyAlerted = false;
     encLogged = false;
+    trunkSeen = false;
 
 #ifdef CONFIG_P25_TRUNK
     memset(&pendingAction, 0, sizeof(pendingAction));
@@ -858,6 +872,7 @@ void OpMode_P25::enable()
 
     freq = 0u;
     homeFreq = 0u;
+    cfgPending = false;
     reset();
     startRx = true;
 #ifdef CONFIG_P25_TX
@@ -941,6 +956,7 @@ void OpMode_P25::retune(uint32_t hz)
     callMuted = false;
     emergencyAlerted = false;
     encLogged = false;
+    trunkSeen = false;
 }
 
 void OpMode_P25::applyTrunkRetune(uint32_t hz, bool toVc, bool toCc,
@@ -1021,6 +1037,9 @@ bool OpMode_P25::pollControls(long long now)
 
 void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
 {
+    if (newCfg)
+        cfgPending = true;
+
     switch (rtx->opStatus) {
         case OFF:
             radio_disableRtx();
@@ -1044,6 +1063,10 @@ void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
                 stopSampling();
                 p25Speech_drop();
                 p25Link_reset(&receiver);
+                p25Status_onTdu(getTick());
+#ifdef CONFIG_P25_TRUNK
+                tsbkBadSeen = 0u;
+#endif
                 platform_ledOff(GREEN);
                 settle = RETUNE_SETTLE_SAMPLES;
                 rtx->opStatus = TX;
@@ -1055,6 +1078,19 @@ void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
 
 #ifdef CONFIG_P25_TX
         case TX:
+            if (rtx->txDisable
+                || (!startTx && newCfg && rtx->txFrequency != txFreq)) {
+                startTx = false;
+                txFailed = true;
+                if (txActive) {
+                    txEnd();
+                    p25Speech_start();
+                    platform_ledOff(RED);
+                }
+                rtx->opStatus = OFF;
+                startRx = true;
+                return;
+            }
             if (startTx) {
                 startTx = false;
 #if defined(CONFIG_ROGER_BEEP) && defined(CONFIG_DMR_TX)
@@ -1073,15 +1109,6 @@ void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
                     startRx = true;
                     return;
                 }
-            }
-            if (rtx->txDisable || (newCfg && rtx->txFrequency != txFreq)) {
-                txFailed = true;
-                txEnd();
-                p25Speech_start();
-                platform_ledOff(RED);
-                rtx->opStatus = OFF;
-                startRx = true;
-                return;
             }
             if (!txNext(rtx)) {
                 txEnd();
@@ -1106,7 +1133,9 @@ void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
     }
 
     rtxCfg = rtx;
-    if ((newCfg || homeFreq == 0u) && rtx->rxFrequency != homeFreq) {
+    bool applyCfg = cfgPending;
+    cfgPending = false;
+    if ((applyCfg || homeFreq == 0u) && rtx->rxFrequency != homeFreq) {
         homeFreq = rtx->rxFrequency;
         freq = homeFreq;
         reset();
@@ -1118,7 +1147,7 @@ void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
             freq = tgt;
         }
 #endif
-    } else if (newCfg && freq != 0u && rtx->rxFrequency != freq) {
+    } else if (applyCfg && freq != 0u && rtx->rxFrequency != freq) {
         rtx->rxFrequency = freq;
         radio_updateConfiguration();
     }
@@ -1133,6 +1162,7 @@ void OpMode_P25::update(rtxStatus_t *const rtx, const bool newCfg)
     if (block.data == NULL) {
         if (dataErrors++ == 0u) {
             p25Link_reset(&receiver);
+            p25Status_onTdu(getTick());
 #ifdef CONFIG_P25_TRUNK
             tsbkBadSeen = 0u;
 #endif
