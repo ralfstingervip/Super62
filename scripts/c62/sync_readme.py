@@ -30,9 +30,11 @@ NOTE = """<!--
  - file, then run the script.
 -->
 
-> Super62: a fork of [OpenRTX](https://github.com/OpenRTX/OpenRTX) for the
-> Retevis C62. The README of OpenRTX itself is [README.md](../README.md); this one is
-> [scripts/c62/README.md](../scripts/c62/README.md).
+> **Ultra 62** — multi-mode firmware for the Retevis C62, forked from
+> [Super62](https://github.com/jkzh0u/Super62) / [OpenRTX](https://github.com/OpenRTX/OpenRTX).
+> **[One-Click Web Flasher](https://ralfstingervip.github.io/Ultra62/)** ·
+> **[GitHub Repo](https://github.com/ralfstingervip/Ultra62)** ·
+> OpenRTX README: [README.md](../README.md) · Source: [scripts/c62/README.md](../scripts/c62/README.md)
 
 """
 

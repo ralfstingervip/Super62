@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Runs inside the container. /work is the west workspace: it holds the
-# checkout (Super62, as GitHub names it, or OpenRTX), and west puts the
-# Zephyr fork and modules next to it.
+# checkout (Ultra62, Super62, or OpenRTX), and west puts the Zephyr fork
+# and modules next to it.
 # Extra arguments go to CMake, e.g. -DC62_BASEBAND_DUMP_BAUD=2000000.
 set -euo pipefail
 cd /work
@@ -14,14 +14,14 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
 # Keep the compiler cache in the workspace, across container runs
 export CCACHE_DIR=/work/.ccache
 
-# The checkout: the one the workspace was set up with, else Super62 or
-# OpenRTX, whichever is there
+# The checkout: the one the workspace was set up with, else Ultra62, Super62,
+# or OpenRTX, whichever is there
 SRC=""
 if [ -f .west/config ]; then
     SRC=$(west config manifest.path 2>/dev/null || true)
 fi
 if [ -z "$SRC" ]; then
-    for d in Super62 OpenRTX; do
+    for d in Ultra62 Super62 OpenRTX; do
         if [ -f "$d/west.yml" ]; then
             SRC=$d
             break
@@ -29,7 +29,7 @@ if [ -z "$SRC" ]; then
     done
 fi
 if [ -z "$SRC" ] || [ ! -f "$SRC/west.yml" ]; then
-    echo "No Super62 checkout in /work: mount the folder that contains it." >&2
+    echo "No Ultra62/Super62/OpenRTX checkout in /work: mount the folder that contains it." >&2
     exit 1
 fi
 

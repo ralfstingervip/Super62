@@ -4,39 +4,62 @@
  - SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# Flashing the C62
+# Flashing Ultra 62 on the Retevis C62
 
-Step by step, for macOS, Linux and Windows. It takes about 15 minutes the
-first time.
+You can flash **Ultra 62** straight from your browser with the **One-Click Web
+Flasher** (no software to install), or from the command line with `cskburn` on
+macOS, Linux, or Windows. Either method takes just a few minutes.
 
-This firmware has not been run on a C62 yet. For a first flash, follow
-this page to set up and make the backup, then
-[FIRST_FLASH.md](FIRST_FLASH.md), which turns the features on in stages.
+> **Always back up your radio's flash first.** The 4 MB flash holds per-unit
+> calibration at `0x3b0000` and is the only way back to the stock Retevis
+> firmware.
 
-## What you need
+## Option A: One-Click Web Flasher (Recommended)
 
-- **A USB programming cable with a 2-pin Kenwood plug** (the kind sold for
-  Baofeng and Retevis radios). Which cables work with the C62 is not known
-  yet: if yours does or does not, note its make and chip.
-- **The firmware files.** Download them from the
-  [releases](https://github.com/jkzh0u/Super62/releases), or build them with
-  Docker (README section 1), which puts them in `Super62/build_c62/zephyr/`
-  (the illustrated [flashing guide](https://jkzhou.ca/projects/c62/flashing)
-  shows the same steps):
+Open **[ralfstingervip.github.io/Ultra62](https://ralfstingervip.github.io/Ultra62/)**
+in **Chrome** or **Edge** (Web Serial API required):
+
+1. Plug a 2-pin Kenwood USB programming cable into your computer.
+2. Put the C62 into **burn mode**: turn the radio **off**, plug the cable all
+   the way in, **hold the lower side key**, turn the radio **on**, hold for a
+   second, then let go. The screen stays **dark**.
+   *(Never press the main PTT while flashing — it shares the boot ROM's UART RX line.)*
+3. Click **Connect** and select your cable's serial port.
+4. Click **Backup Flash** first and save the 4 MB `backup.bin` somewhere safe
+   (cloud storage, USB stick).
+5. Re-enter burn mode, pick your firmware build (`ultra62-full.bin` or
+   `ultra62-novoice.bin`, plus `dsp_firmware.bin` on your first flash and an
+   optional `channels.bin`), and click **Flash**.
+6. Power the radio off and back on normally.
+
+---
+
+## Option B: Command-Line Flashing with `cskburn`
+
+Use `cskburn` if you prefer the command line, are flashing a custom local
+build, or don't have a Web Serial browser handy.
+
+### What you need
+
+- **A USB programming cable with a 2-pin Kenwood plug** (the standard Baofeng /
+  Retevis K1 cable — CH340, FTDI, CP210x, or Prolific).
+- **The firmware files.** Download them from
+  [GitHub Releases](https://github.com/ralfstingervip/Ultra62/releases), or
+  build them locally with Docker (`README.md`, Build with Docker), which puts
+  outputs in `Ultra62/build_c62/zephyr/`:
 
   | File | What it is | Flash at |
   |---|---|---|
-  | `super62.bin` (`zephyr.bin` when you build it) | The firmware | `0x000000` |
-  | `dsp_firmware.bin` | The DSP core's firmware (downloaded by the build) | `0x100000` |
-  | `channels.bin` | Your channel list, with `-DC62_CHANNELS=` (README section 6) | `0x2c0000` |
+  | `ultra62-full.bin` or `ultra62-novoice.bin` (`zephyr.bin` when built locally) | Ultra 62 firmware | `0x000000` |
+  | `dsp_firmware.bin` | DSP core firmware (required on first flash) | `0x100000` |
+  | `channels.bin` | Optional channel list built with `scripts/chlist.py` | `0x2c0000` |
 
-- **`cskburn`**, the flashing tool for the radio's chip. Step 1 installs it.
-- About **5 MB of space** for the backup, and somewhere to keep a copy of
-  it other than your computer.
+- **`cskburn`**, ListenAI's flashing tool for the CSK6011B chip (step 1).
+- About **5 MB of space** for your stock backup.
 
-## 1. Install cskburn
+### 1. Install `cskburn`
 
-### macOS
+#### macOS
 
 With [Homebrew](https://brew.sh):
 
@@ -45,9 +68,9 @@ brew install listenai/tap/cskburn
 cskburn --version
 ```
 
-Without Homebrew: download `cskburn-darwin-arm64.tar.xz` (Apple silicon)
-or `cskburn-darwin-x64.tar.xz` (Intel) from the
-[releases](https://github.com/LISTENAI/cskburn/releases), then:
+Without Homebrew: download `cskburn-darwin-arm64.tar.xz` (Apple silicon) or
+`cskburn-darwin-x64.tar.xz` (Intel) from the
+[cskburn releases](https://github.com/LISTENAI/cskburn/releases), then:
 
 ```bash
 cd ~/Downloads
@@ -57,12 +80,11 @@ sudo mv cskburn /usr/local/bin/
 cskburn --version
 ```
 
-### Linux
+#### Linux
 
 Download `cskburn-linux-x64.tar.xz` from the
-[releases](https://github.com/LISTENAI/cskburn/releases)
-(`cskburn-linux-arm64.tar.xz` on a Raspberry Pi 4 or 5 with a 64-bit
-system), then:
+[cskburn releases](https://github.com/LISTENAI/cskburn/releases)
+(`cskburn-linux-arm64.tar.xz` on 64-bit ARM), then:
 
 ```bash
 cd ~/Downloads
@@ -71,18 +93,18 @@ sudo install cskburn /usr/local/bin/
 cskburn --version
 ```
 
-Let your user open serial ports, then **log out and back in**:
+Allow your user to open serial ports, then **log out and back in**:
 
 ```bash
 sudo usermod -aG dialout "$USER"   # Debian, Ubuntu, Fedora
 sudo usermod -aG uucp "$USER"      # Arch
 ```
 
-### Windows
+#### Windows
 
 1. Download `cskburn-win32-x64.zip` from the
-   [releases](https://github.com/LISTENAI/cskburn/releases).
-2. Make a folder `C:\c62` and unzip `cskburn.exe` into it.
+   [cskburn releases](https://github.com/LISTENAI/cskburn/releases).
+2. Create a folder `C:\c62` and unzip `cskburn.exe` into it.
 3. Open **PowerShell**, then:
 
    ```powershell
@@ -90,84 +112,58 @@ sudo usermod -aG uucp "$USER"      # Arch
    .\cskburn.exe --version
    ```
 
-The commands below are run from `C:\c62`, with the firmware files copied
+Run the Windows commands below from `C:\c62`, with the firmware files copied
 there (step 3).
 
-## 2. Find the cable's port
+### 2. Find the cable's port
 
-Plug the cable into the computer, **not into the radio yet**.
+Plug the cable into your computer, **not into the radio yet**.
 
-### macOS
+- **macOS:** run `ls /dev/cu.*` before and after plugging in. Use the new
+  `/dev/cu.*` device (not `/dev/tty.*`), e.g. `/dev/cu.usbserial-A10KXYZ`.
+- **Linux:** run `ls /dev/ttyUSB* /dev/ttyACM*` (usually `/dev/ttyUSB0`). On
+  Ubuntu, if the port disappears right after plugging in, remove `brltty`:
+  `sudo apt remove brltty`.
+- **Windows:** open **Device Manager** → **Ports (COM & LPT)** and note the
+  `COM` number (e.g. `COM3`). If it appears under **Other devices**, install
+  the driver for your cable's chip (WCH CH340, FTDI, Silicon Labs CP210x, or
+  Prolific).
 
-```bash
-ls /dev/cu.*
-```
+Replace `PORT` in the commands below with your port name.
 
-Run it once without the cable and once with it: the new name is the
-cable, such as `/dev/cu.usbserial-A10KXYZ` or `/dev/cu.wchusbserial1410`.
-Use the `cu.` name, not the `tty.` one.
+### 3. Put the files in one place
 
-### Linux
+- **macOS and Linux:** run from the folder containing your downloaded `.bin`
+  files, or from the workspace folder holding `Ultra62` (for local builds).
+- **Windows:** copy the `.bin` files into `C:\c62`. If you built locally inside
+  WSL:
 
-```bash
-ls /dev/ttyUSB* /dev/ttyACM*
-```
+  ```bash
+  cp Ultra62/build_c62/zephyr/{zephyr,dsp_firmware,channels}.bin /mnt/c/c62/
+  ```
 
-Usually `/dev/ttyUSB0`. If nothing appears, `sudo dmesg | tail` shows
-what happened when the cable was plugged in. On Ubuntu, if the cable is
-found and then lost again, the `brltty` package (braille displays) took
-it: `sudo apt remove brltty` and plug it in again.
+  (omit `channels` if you did not build a channel list).
 
-### Windows
+### 4. Enter burn mode
 
-Open **Device Manager** (right-click the Start button) and expand **Ports
-(COM & LPT)**. The cable shows as `USB Serial Port (COM3)` or similar:
-note the `COM` number. If it shows under **Other devices** with a warning
-sign, its driver is missing: the cable seller's page, or the chip maker
-(FTDI, WCH for CH340, Silicon Labs for CP210x, Prolific), has it.
+Every `cskburn` command requires the radio to be in burn mode, and the radio
+exits burn mode after each command completes:
 
-**From here on, use your port name** where the commands say `PORT`.
+1. Turn the radio **off** with the power/volume knob.
+2. Plug the Kenwood cable firmly all the way into the radio.
+3. **Hold the lower side key** (below PTT).
+4. Turn the radio **on**, hold for one second, then release.
+5. The screen stays **dark** — the radio is now in burn mode.
 
-## 3. Put the files in one place
+Never press **PTT** while flashing: it shares the boot ROM's UART RX line and
+interrupts the transfer.
 
-### macOS and Linux
+### 5. Back up the radio
 
-Nothing to do: the commands run from the workspace folder (the one that
-holds `Super62`) and read the files where the build left them.
+Do this once before flashing anything. Reading the full 4 MB takes a few
+minutes.
 
-### Windows
-
-Docker builds the firmware inside WSL, but flashing is easier from
-Windows itself, which sees the cable without extra setup. Copy the files
-to `C:\c62`, from the WSL shell in the workspace folder:
-
-```bash
-cp Super62/build_c62/zephyr/{zephyr,dsp_firmware,channels}.bin /mnt/c/c62/
-```
-
-(leave out `channels` if you did not build a list).
-
-## 4. Enter burn mode
-
-Every `cskburn` command needs the radio in burn mode, and the radio leaves
-it after each command, so you do this before **each** command:
-
-1. Turn the radio **off** with the knob.
-2. Plug the cable into the radio's Kenwood jack, all the way in.
-3. **Hold the lower side key.**
-4. Turn the radio **on**, keep holding for a second, then let go.
-5. The screen stays **dark**. That is burn mode.
-
-Never press the **PTT** while the cable is in: it shares a line with the
-chip's boot loader and breaks the transfer.
-
-## 5. Back up the radio
-
-Do this before flashing anything. The radio's flash holds calibration
-made for this unit only, and the backup is the only way back to the stock
-firmware. It reads the whole 4 MB, which takes a few minutes.
-
-macOS and Linux:
+macOS / Linux:
 
 ```bash
 cskburn -s PORT -C 6 -b 115200 -v --read 0x0:0x400000:backup.bin
@@ -179,30 +175,23 @@ Windows:
 .\cskburn.exe -s PORT -C 6 -b 115200 -v --read 0x0:0x400000:backup.bin
 ```
 
-When it ends, `backup.bin` should be exactly 4,194,304 bytes:
+Verify `backup.bin` is exactly **4,194,304 bytes** (`ls -l backup.bin` on
+macOS/Linux, `(Get-Item backup.bin).Length` in PowerShell) and copy it to a
+safe location outside your laptop.
 
-```bash
-ls -l backup.bin                          # macOS, Linux
-```
+### 6. Flash Ultra 62
 
-```powershell
-(Get-Item backup.bin).Length              # Windows
-```
+Enter burn mode again (step 4), then flash the firmware, DSP image, and
+optional channel list (substitute `ultra62-full.bin`, `ultra62-novoice.bin`, or
+`Ultra62/build_c62/zephyr/zephyr.bin` as appropriate):
 
-**Copy `backup.bin` somewhere else now**: a USB stick, cloud storage, an
-email to yourself. Keep it for as long as you own the radio.
-
-## 6. Flash the firmware
-
-Burn mode again (step 4), then:
-
-macOS and Linux:
+macOS / Linux:
 
 ```bash
 cskburn -s PORT -C 6 -b 115200 -v --verify-all \
-    0x100000 Super62/build_c62/zephyr/dsp_firmware.bin \
-    0x2c0000 Super62/build_c62/zephyr/channels.bin \
-    0x000000 Super62/build_c62/zephyr/zephyr.bin
+    0x100000 dsp_firmware.bin \
+    0x2c0000 channels.bin \
+    0x000000 ultra62-full.bin
 ```
 
 Windows:
@@ -211,61 +200,59 @@ Windows:
 .\cskburn.exe -s PORT -C 6 -b 115200 -v --verify-all `
     0x100000 dsp_firmware.bin `
     0x2c0000 channels.bin `
-    0x000000 zephyr.bin
+    0x000000 ultra62-full.bin
 ```
 
-Leave out the `0x2c0000` line if you have no channel list. `--verify-all`
-reads everything back and stops with an error if any of it differs. At the
-end the radio restarts into the new firmware.
+Leave out the `0x2c0000` line if you are not flashing a channel list yet.
+`--verify-all` reads back and checks every written block, then reboots the
+radio into Ultra 62.
 
-**Later updates:** a new firmware only needs the `0x000000` line, a new
-channel list only the `0x2c0000` line. The DSP firmware only changes when
-the build says it downloaded a new one.
+**Later updates:**
+- Firmware update only: flash just `0x000000 ultra62-full.bin`.
+- Channel list update only: flash just `0x2c0000 channels.bin`.
+- `dsp_firmware.bin` at `0x100000` only needs to be flashed once (unless a
+  release explicitly updates it).
 
-## 7. Check that it runs
+### 7. Verify it runs
 
-The firmware writes a log on the same cable at 115200 baud. With Python 3
-and `pip install pyserial`:
+Turn the radio on normally (without holding the side key). You should see the
+Ultra 62 splash screen and hear the startup tone, then land on the main screen.
+Open **Menu > Self test** to verify every hardware subsystem, or watch the live
+serial log over the same cable at 115200 baud:
 
 ```bash
-python3 Super62/scripts/c62_log.py -p PORT -o first.log        # macOS, Linux
+pip install pyserial
+python3 Ultra62/scripts/c62_log.py -p PORT -o first.log
 ```
 
-```powershell
-python Super62\scripts\c62_log.py -p PORT -o first.log         # Windows
-```
+Then run through the checks in [FIRST_FLASH.md](FIRST_FLASH.md).
 
-(on Windows, copy `c62_log.py` next to the other files if the Super62
-folder is only inside WSL, and run it as `python c62_log.py ...`).
-
-Turn the radio off and on without holding the side key. You should see
-the startup lines, `Channel list: N channels, N TETRA names` if you
-flashed one, and `TETRA log, 256 kB kept`. The screen shows the main
-screen. Then carry on with [FIRST_FLASH.md](FIRST_FLASH.md).
+---
 
 ## Going back to the stock firmware
 
-Burn mode, then flash the backup over the whole flash. This also removes
-the channel list and the saved settings.
+Enter burn mode, then flash your 4 MB `backup.bin` back at `0x000000` (using
+the Web Flasher's **Restore Backup** option or `cskburn`):
 
 ```bash
 cskburn -s PORT -C 6 -b 115200 -v --verify-all 0x000000 backup.bin
 ```
 
-(`.\cskburn.exe` on Windows).
+(`.\cskburn.exe` on Windows). This restores the exact stock firmware and clears
+the Ultra 62 channel list and saved settings.
 
-## When something goes wrong
+## Troubleshooting
 
-| What you see | Try |
+| Symptom | What to try |
 |---|---|
-| `cskburn` waits, then times out | The radio is not in burn mode or the plug is not all the way in. Turn it off and do step 4 again. Press the plug in firmly: Kenwood plugs often need a push past a first click |
-| Permission denied on the port (Linux) | The `dialout` / `uucp` step, then log out and back in |
-| The port is busy | Something else has it open: close `c62_log.py`, serial terminals, CPS software |
-| macOS says cskburn "cannot be opened" | `xattr -d com.apple.quarantine /usr/local/bin/cskburn`, or install with Homebrew |
-| No COM port on Windows | The cable's driver (step 2), or try another USB port |
-| It connects, then fails before writing | Note the exact error and the cable's make and chip, and try once more. Another cable may be needed |
-| `--verify-all` reports a mismatch | Flash again. If it repeats at the same address, stop and keep the output |
-| The radio does not start after flashing | Flash again. If it still does not start, flash `backup.bin` to get the stock firmware back |
+| `cskburn` or Web Flasher times out waiting to connect | Radio is not in burn mode, or the 2-pin plug isn't seated all the way in. Power off, push the plug firmly past the first click, and repeat step 4 |
+| Permission denied on serial port (Linux) | Run `sudo usermod -aG dialout "$USER"` (or `uucp` on Arch), then log out and back in |
+| Port is busy | Close `c62_log.py`, `c62_kiss.py`, browser tabs using Web Serial, or other serial terminals |
+| macOS says `cskburn` cannot be opened | Run `xattr -d com.apple.quarantine /usr/local/bin/cskburn`, or install via Homebrew |
+| No COM port on Windows | Install the USB-UART driver for your cable (CH340 / FTDI / CP210x / Prolific) or try another USB port |
+| `--verify-all` reports a mismatch | Re-enter burn mode and flash again; try a shorter cable or different USB port |
+| Radio does not start after flashing | Make sure `dsp_firmware.bin` was flashed at `0x100000`. If needed, flash `backup.bin` at `0x000000` to recover stock firmware |
 
-Keep the full output of any failed command: run it again with `2>&1 | tee
-flash.log` on macOS and Linux, or `*> flash.log` in PowerShell.
+Save the full output of any failed command (`2>&1 | tee flash.log` on
+macOS/Linux, or `*> flash.log` in PowerShell) if you need to report an issue at
+[github.com/ralfstingervip/Ultra62/issues](https://github.com/ralfstingervip/Ultra62/issues).
