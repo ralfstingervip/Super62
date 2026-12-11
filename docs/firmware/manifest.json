@@ -1,5 +1,5 @@
 {
-  "version": "Ultra 62 v1.0.0",
+  "version": "Ultra 62 v2.0.0",
   "updated": "2026-12-11",
   "burner": {
     "file": "burner_venus.bin",
@@ -17,23 +17,23 @@
       "id": "full",
       "name": "Ultra 62 Full",
       "badge": "Recommended",
-      "tagline": "All Modes + Digital Voice + TX",
-      "description": "FM, Band Scope, APRS RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, TETRA, NXDN, and M17.",
+      "tagline": "All Modes + Digital Voice + TX (incl. D-STAR & NXDN TX)",
+      "description": "FM, Band Scope, APRS RX/TX & Beacons, D-STAR RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, NXDN48 Voice/TX, TETRA, M17, Dual-Watch, Range Scan, and On-Radio Channel Editor.",
       "file": "ultra62-full.bin",
       "address": 0,
-      "size": 857688,
-      "md5": "18482f87a5afaa93e65e3c3bf7f54d11"
+      "size": 927920,
+      "md5": "f7dc17477362acd880d63b5b4e63841d"
     },
     {
       "id": "novoice",
       "name": "Ultra 62 No-Voice",
       "badge": "Patent-Free",
       "tagline": "All Modes without AMBE/IMBE Vocoders",
-      "description": "FM, Band Scope, APRS RX/TX, M17, TETRA, plus P25, YSF, DMR, and NXDN digital metadata without vocoder audio.",
+      "description": "FM, Band Scope, APRS RX/TX & Beacons, M17, TETRA, Dual-Watch, Range Scan, On-Radio Channel Editor, plus D-STAR, P25, YSF, DMR, and NXDN metadata without vocoder audio.",
       "file": "ultra62-novoice.bin",
       "address": 0,
-      "size": 591536,
-      "md5": "49badd741aa0500662a76c269b175aee"
+      "size": 613168,
+      "md5": "62a5dd7e6cfdc2b2a41666b9e8d94d4b"
     }
   ]
 }

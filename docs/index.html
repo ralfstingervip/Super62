@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Simple browser-based firmware flasher for Ultra 62 custom firmware on the Retevis C62 handheld radio. No drivers or command-line tools required.">
-  <title>Ultra 62 — Retevis C62 Web Flasher</title>
+  <meta name="description" content="Browser-based firmware flasher, visual channel editor, and live PC monitor for Ultra 62 custom firmware on the Retevis C62 handheld radio.">
+  <title>Ultra 62 — Retevis C62 Web Flasher, Channel Editor &amp; Live Monitor</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='3' y='3' width='58' height='58' rx='11' fill='none' stroke='%23fab413' stroke-width='3'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='800' font-size='26' fill='%23fab413'%3EU62%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
 </head>
@@ -17,8 +17,8 @@
         <div class="brand">
           <span class="brand-badge" aria-hidden="true">ULTRA 62</span>
           <div>
-            <h1>Ultra 62 Web Flasher</h1>
-            <p class="subtitle">Retevis C62 browser flasher &mdash; plug in, pick a firmware, and click flash.</p>
+            <h1>Ultra 62 Web Tools</h1>
+            <p class="subtitle">Retevis C62 browser suite &mdash; flash firmware, edit channels, and monitor your radio live.</p>
           </div>
         </div>
         <nav class="hero-links" aria-label="Project links">
@@ -27,18 +27,62 @@
         </nav>
       </div>
 
-      <ul class="pill-strip" aria-label="Supported radio modes">
+      <ul class="pill-strip" aria-label="Supported radio modes and features">
         <li>Band Scope</li>
         <li>APRS</li>
         <li>P25 Trunking</li>
+        <li>D-STAR</li>
         <li>YSF</li>
         <li>DMR</li>
         <li>TETRA</li>
         <li>M17</li>
         <li>NXDN</li>
+        <li>Dual-Watch</li>
+        <li>Range Scan</li>
         <li>FM</li>
       </ul>
     </header>
+
+    <!-- 3-Tab Navigation Bar -->
+    <nav class="tab-nav" role="tablist" aria-label="Ultra 62 tools">
+      <button
+        type="button"
+        id="tab-btn-flash"
+        class="tab-btn active"
+        role="tab"
+        aria-selected="true"
+        aria-controls="panel-flash"
+        data-tab="flash"
+      >
+        <span class="tab-num" aria-hidden="true">1</span>
+        <span>Flash Radio</span>
+      </button>
+      <button
+        type="button"
+        id="tab-btn-channels"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-channels"
+        data-tab="channels"
+      >
+        <span class="tab-num" aria-hidden="true">2</span>
+        <span>Channel Editor</span>
+      </button>
+      <button
+        type="button"
+        id="tab-btn-monitor"
+        class="tab-btn"
+        role="tab"
+        aria-selected="false"
+        aria-controls="panel-monitor"
+        data-tab="monitor"
+      >
+        <span class="tab-num" aria-hidden="true">3</span>
+        <span>Live Monitor</span>
+        <span id="tab-monitor-dot" class="live-dot hidden" aria-hidden="true"></span>
+      </button>
+    </nav>
 
     <!-- Browser Compatibility Banner (shown automatically when navigator.serial is unavailable) -->
     <section id="browser-banner" class="banner banner-warn hidden" role="alert">
@@ -50,13 +94,22 @@
           Please open this page in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Opera</strong> on Windows, macOS, Linux, or Chromebook.
         </p>
         <p class="banner-sub">
-          Prefer the command line? Follow the
+          You can still build and download channel lists in Tab 2, or follow the
           <a href="https://github.com/ralfstingervip/Ultra62#readme" target="_blank" rel="noopener noreferrer"><code>cskburn</code> CLI instructions on GitHub</a>.
         </p>
       </div>
     </section>
 
-    <main class="steps-stack">
+    <!-- ================================================================== -->
+    <!-- TAB 1: FLASH RADIO (Default Active Tab)                            -->
+    <!-- ================================================================== -->
+    <main id="panel-flash" class="tab-panel steps-stack" role="tabpanel" aria-labelledby="tab-btn-flash">
+      <!-- Serial Lock Hint (shown when Live Monitor is connected) -->
+      <div id="flash-serial-lock" class="serial-lock-bar hidden" role="status">
+        <span><strong>Live Monitor is connected.</strong> Disconnect it before flashing or backing up your radio.</span>
+        <button type="button" id="btn-flash-disconnect-monitor" class="btn btn-secondary btn-sm">Disconnect Live Monitor</button>
+      </div>
+
       <!-- STEP 1: Burn Mode -->
       <section class="step-card" id="step-1">
         <div class="step-header">
@@ -177,7 +230,7 @@
               </div>
               <div class="variant-tagline" id="variant-full-tagline">All Modes + Digital Voice + TX</div>
               <p class="variant-desc" id="variant-full-desc">
-                FM, Band Scope, APRS RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, TETRA, NXDN, and M17.
+                FM, Band Scope, APRS RX/TX, P25 Phase 1 + Trunking + TX, D-STAR RX/TX, YSF DN/VW + TX, DMR Voice/TX, NXDN48 TX, TETRA, and M17.
               </p>
               <div class="variant-meta mono-muted" id="variant-full-meta">ultra62-full.bin</div>
             </label>
@@ -190,7 +243,7 @@
               </div>
               <div class="variant-tagline" id="variant-novoice-tagline">All Modes without AMBE/IMBE Vocoders</div>
               <p class="variant-desc" id="variant-novoice-desc">
-                FM, Band Scope, APRS RX/TX, M17, TETRA, plus P25, YSF, DMR, and NXDN digital metadata without vocoder audio.
+                FM, Band Scope, APRS RX/TX, M17, TETRA, plus P25, D-STAR, YSF, DMR, and NXDN digital metadata without vocoder audio.
               </p>
               <div class="variant-meta mono-muted" id="variant-novoice-meta">ultra62-novoice.bin</div>
             </label>
@@ -234,6 +287,7 @@
           <div class="details-body">
             <p class="helper-text">
               Writes an optional channel list (up to 64&nbsp;KB) to <code>0x2C0000</code> during the same flash session.
+              You can build one visually in the <strong>Channel Editor</strong> tab!
             </p>
             <div class="file-row">
               <label class="file-picker-btn" for="channels-file-input">Choose Channel List (.bin)</label>
@@ -299,26 +353,359 @@
       </section>
     </main>
 
+    <!-- ================================================================== -->
+    <!-- TAB 2: SIMPLE VISUAL CHANNEL EDITOR                                -->
+    <!-- ================================================================== -->
+    <section id="panel-channels" class="tab-panel steps-stack hidden" role="tabpanel" aria-labelledby="tab-btn-channels">
+      <!-- Serial Lock Hint (shown when Live Monitor is connected) -->
+      <div id="ch-serial-lock" class="serial-lock-bar hidden" role="status">
+        <span><strong>Live Monitor is connected.</strong> Disconnect it before flashing your channel list.</span>
+        <button type="button" id="btn-ch-disconnect-monitor" class="btn btn-secondary btn-sm">Disconnect Live Monitor</button>
+      </div>
+
+      <section class="step-card">
+        <div class="step-header">
+          <span class="step-num step-num-accent" aria-hidden="true">2</span>
+          <div>
+            <h2>Visual Channel Editor</h2>
+            <p class="step-lead">Build, import, or edit your C62 channel list &mdash; then flash only <code>0x2C0000</code> in ~2 seconds without touching firmware or settings.</p>
+          </div>
+        </div>
+
+        <!-- Top Toolbar -->
+        <div class="editor-toolbar">
+          <div class="editor-toolbar-left">
+            <button type="button" id="btn-ch-load-sample" class="btn btn-secondary btn-sm">Load Example List</button>
+            <label class="file-picker-btn btn-sm-pad" for="ch-import-input">Import .h / .bin</label>
+            <input type="file" id="ch-import-input" accept=".h,.txt,.bin,application/octet-stream" class="sr-only">
+            <button type="button" id="btn-ch-add" class="btn btn-primary btn-sm">+ Add Channel</button>
+            <button type="button" id="btn-ch-clear" class="btn btn-danger-outline btn-sm">Clear All</button>
+          </div>
+          <div id="ch-size-badge" class="size-badge" aria-live="polite">0 channels &middot; 0 B / 64 KB</div>
+        </div>
+
+        <div id="ch-validation-error" class="inline-error hidden" role="alert"></div>
+
+        <!-- Clean Responsive Channels Table -->
+        <div class="table-wrap">
+          <table class="ch-table" id="ch-table">
+            <thead>
+              <tr>
+                <th class="col-idx">#</th>
+                <th class="col-name">Name</th>
+                <th class="col-mode">Mode</th>
+                <th class="col-freq">RX Freq (MHz)</th>
+                <th class="col-tx">TX Freq / Extra</th>
+                <th class="col-details">Details</th>
+                <th class="col-del" aria-label="Delete"></th>
+              </tr>
+            </thead>
+            <tbody id="ch-table-body">
+              <!-- Populated dynamically -->
+            </tbody>
+          </table>
+          <div id="ch-empty-state" class="empty-state hidden">
+            No channels yet. Click <strong>+ Add Channel</strong>, <strong>Load Example List</strong>, or <strong>Import .h / .bin</strong>.
+          </div>
+        </div>
+
+        <!-- Collapsible Talkgroup / Contact Names (Optional) -->
+        <details class="sub-details" id="ch-contacts-details">
+          <summary>
+            <span>Talkgroup &amp; Contact Names (Optional)</span>
+            <span id="ch-contacts-summary" class="mono-muted">0 entries</span>
+          </summary>
+          <div class="details-body contacts-stack">
+            <!-- P25 Talkgroups -->
+            <div class="contact-section">
+              <div class="contact-head">
+                <div>
+                  <h3>P25 Talkgroups (<code>P25_TG</code>)</h3>
+                  <p class="helper-text">Display friendly names, priority, and allow/block rules on P25 calls.</p>
+                </div>
+                <button type="button" id="btn-add-p25-tg" class="btn btn-secondary btn-xs">+ Add P25 TG</button>
+              </div>
+              <div class="table-wrap compact-table-wrap">
+                <table class="mini-table">
+                  <thead>
+                    <tr>
+                      <th>TGID (1&ndash;65535)</th>
+                      <th>Alias</th>
+                      <th>Prio (0&ndash;15)</th>
+                      <th>Flags</th>
+                      <th class="col-del"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="p25-tg-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- DMR / NXDN Contacts -->
+            <div class="contact-section">
+              <div class="contact-head">
+                <div>
+                  <h3>DMR &amp; NXDN Contacts (<code>DMR_ID</code> / <code>NXDN_ID</code>)</h3>
+                  <p class="helper-text">Map DMR talkgroup/radio IDs (1&ndash;16777215) and NXDN IDs (1&ndash;65535) to names.</p>
+                </div>
+                <div class="btn-group-xs">
+                  <button type="button" id="btn-add-dmr-id" class="btn btn-secondary btn-xs">+ Add DMR ID</button>
+                  <button type="button" id="btn-add-nxdn-id" class="btn btn-secondary btn-xs">+ Add NXDN ID</button>
+                </div>
+              </div>
+              <div class="table-wrap compact-table-wrap">
+                <table class="mini-table">
+                  <thead>
+                    <tr>
+                      <th>Type</th>
+                      <th>ID</th>
+                      <th>Name</th>
+                      <th class="col-del"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="dmr-nxdn-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- TETRA Talkgroups -->
+            <div class="contact-section">
+              <div class="contact-head">
+                <div>
+                  <h3>TETRA Talkgroups (<code>TETRA_ID</code>)</h3>
+                  <p class="helper-text">Map TETRA SSIs (0&ndash;16777215) to display names and priorities.</p>
+                </div>
+                <button type="button" id="btn-add-tetra-id" class="btn btn-secondary btn-xs">+ Add TETRA ID</button>
+              </div>
+              <div class="table-wrap compact-table-wrap">
+                <table class="mini-table">
+                  <thead>
+                    <tr>
+                      <th>SSI</th>
+                      <th>Name</th>
+                      <th>Prio (0&ndash;15)</th>
+                      <th>Alarm</th>
+                      <th class="col-del"></th>
+                    </tr>
+                  </thead>
+                  <tbody id="tetra-id-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- Bottom Action Bar -->
+        <div class="editor-actions">
+          <button type="button" id="btn-ch-flash" class="btn btn-primary btn-lg" data-serial-action>
+            Flash Channel List to Radio (0x2C0000)
+          </button>
+          <div class="editor-actions-secondary">
+            <button type="button" id="btn-ch-download-bin" class="btn btn-secondary btn-sm">Download channels.bin</button>
+            <button type="button" id="btn-ch-download-h" class="btn btn-secondary btn-sm">Download channels.h</button>
+            <button type="button" id="btn-ch-use-in-flash" class="btn btn-secondary btn-sm">Use in Flash Tab</button>
+          </div>
+        </div>
+        <p class="helper-text editor-burn-note">
+          To flash directly: put your radio in <strong>Burn Mode</strong> (hold lower side key while turning ON &mdash; screen stays dark), then click <strong>Flash Channel List to Radio</strong>.
+        </p>
+
+        <!-- Channel Flash Progress & Result -->
+        <div id="ch-progress-box" class="progress-box hidden" aria-live="polite">
+          <div class="progress-meta">
+            <span id="ch-status-text" class="status-text">Preparing...</span>
+            <span id="ch-eta-text" class="eta-text"></span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="ch-progress-bar-wrap">
+            <div id="ch-progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="progress-foot">
+            <span id="ch-bytes-text" class="mono-muted"></span>
+            <span id="ch-pct-text" class="mono-strong">0%</span>
+          </div>
+        </div>
+
+        <div id="ch-result" class="result-banner hidden" aria-live="polite"></div>
+      </section>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- TAB 3: SIMPLE LIVE MONITOR                                         -->
+    <!-- ================================================================== -->
+    <section id="panel-monitor" class="tab-panel steps-stack hidden" role="tabpanel" aria-labelledby="tab-btn-monitor">
+      <section class="step-card">
+        <!-- Connection Bar -->
+        <div class="monitor-conn-bar">
+          <div class="monitor-conn-left">
+            <button type="button" id="btn-monitor-connect" class="btn btn-primary" data-serial-action>
+              Connect Radio (Live Monitor)
+            </button>
+            <span class="conn-hint">Normal power-on mode &mdash; <strong>NOT</strong> burn mode! (115200 baud)</span>
+          </div>
+
+          <div class="monitor-conn-right">
+            <button type="button" id="btn-monitor-audio" class="btn btn-secondary btn-sm" aria-pressed="false">
+              Audio: OFF
+            </button>
+            <label class="volume-wrap" for="monitor-volume" title="Audio volume">
+              <span class="sr-only">Audio Volume</span>
+              <span class="vol-label">Vol</span>
+              <input type="range" id="monitor-volume" min="0" max="100" value="80">
+            </label>
+            <span id="monitor-bat-pill" class="status-pill pill-muted">BAT --%</span>
+            <span id="monitor-rtx-pill" class="status-pill pill-offline">OFFLINE</span>
+          </div>
+        </div>
+
+        <div id="monitor-error" class="inline-error hidden" role="alert"></div>
+
+        <!-- Two-Column Responsive Layout -->
+        <div class="monitor-grid">
+          <!-- Left Column: Live Screen & Quick Controls -->
+          <div class="monitor-left">
+            <div class="screen-card">
+              <div class="screen-card-head">
+                <span class="screen-label">Live Radio Screen (160&times;128)</span>
+                <button type="button" id="btn-monitor-refresh" class="btn-text" disabled>Refresh Screen</button>
+              </div>
+              <div class="screen-bezel">
+                <canvas id="monitor-canvas" width="160" height="128" aria-label="Live Retevis C62 radio screen"></canvas>
+                <div id="monitor-canvas-overlay" class="canvas-overlay">
+                  Connect your powered-on radio to mirror its screen live
+                </div>
+              </div>
+            </div>
+
+            <!-- Quick Mode Switcher -->
+            <div class="control-block">
+              <div class="control-head">Quick Mode Switch</div>
+              <div class="mode-switcher" id="monitor-mode-switcher">
+                <button type="button" class="mode-btn" data-mode-char="F" disabled>FM</button>
+                <button type="button" class="mode-btn" data-mode-char="M" disabled>M17</button>
+                <button type="button" class="mode-btn" data-mode-char="T" disabled>TETRA</button>
+                <button type="button" class="mode-btn" data-mode-char="D" disabled>DMR</button>
+                <button type="button" class="mode-btn" data-mode-char="N" disabled>NXDN</button>
+                <button type="button" class="mode-btn" data-mode-char="P" disabled>P25</button>
+                <button type="button" class="mode-btn" data-mode-char="Y" disabled>YSF</button>
+                <button type="button" class="mode-btn" data-mode-char="S" disabled>D-STAR</button>
+              </div>
+            </div>
+
+            <!-- Compact Virtual Keypad -->
+            <div class="control-block">
+              <div class="control-head">
+                <span>Virtual Keypad</span>
+                <span class="mono-muted">Shift+Click = Long Press</span>
+              </div>
+              <div class="keypad-wrap" id="monitor-keypad">
+                <div class="keypad-row keypad-nav">
+                  <button type="button" class="kp-btn kp-green" data-key="green" disabled>Green / Menu</button>
+                  <button type="button" class="kp-btn kp-nav" data-key="up" disabled>&uarr; Up</button>
+                  <button type="button" class="kp-btn kp-nav" data-key="down" disabled>&darr; Down</button>
+                  <button type="button" class="kp-btn kp-red" data-key="red" disabled>Red / Back</button>
+                </div>
+                <div class="keypad-row keypad-side">
+                  <button type="button" class="kp-btn kp-fn" data-key="p1" disabled>P1 Torch</button>
+                  <button type="button" class="kp-btn kp-fn" data-key="p2" disabled>P2 Replay</button>
+                  <button type="button" class="kp-btn kp-fn" data-key="side" disabled>Side</button>
+                </div>
+                <div class="keypad-digits">
+                  <button type="button" class="kp-btn" data-key="1" disabled>1</button>
+                  <button type="button" class="kp-btn" data-key="2" disabled>2</button>
+                  <button type="button" class="kp-btn" data-key="3" disabled>3</button>
+                  <button type="button" class="kp-btn" data-key="4" disabled>4</button>
+                  <button type="button" class="kp-btn" data-key="5" disabled>5</button>
+                  <button type="button" class="kp-btn" data-key="6" disabled>6</button>
+                  <button type="button" class="kp-btn" data-key="7" disabled>7</button>
+                  <button type="button" class="kp-btn" data-key="8" disabled>8</button>
+                  <button type="button" class="kp-btn" data-key="9" disabled>9</button>
+                  <button type="button" class="kp-btn" data-key="star" disabled>*</button>
+                  <button type="button" class="kp-btn" data-key="0" disabled>0</button>
+                  <button type="button" class="kp-btn" data-key="hash" disabled>#</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Column: Live Status & Call Log -->
+          <div class="monitor-right">
+            <!-- Active Status Card -->
+            <div class="status-card">
+              <div class="status-card-top">
+                <div>
+                  <div id="mon-freq" class="mon-freq">---.---- MHz</div>
+                  <div id="mon-channel" class="mon-channel">Not connected</div>
+                </div>
+                <span id="mon-mode-badge" class="mode-badge">--</span>
+              </div>
+
+              <!-- RSSI Bar -->
+              <div class="rssi-row">
+                <span class="rssi-label">RSSI</span>
+                <div class="rssi-track" aria-hidden="true">
+                  <div id="mon-rssi-fill" class="rssi-fill"></div>
+                </div>
+                <span id="mon-rssi-text" class="mono-strong">-- dBm</span>
+              </div>
+
+              <!-- Live Call & Signal Details -->
+              <div id="mon-call-box" class="call-details-box">
+                <div class="call-idle-msg">Waiting for radio telemetry&hellip;</div>
+              </div>
+
+              <!-- Extra Telemetry Footer (SE%, APRS counters, etc.) -->
+              <div id="mon-meta-row" class="mon-meta-row mono-muted"></div>
+            </div>
+
+            <!-- Live Call & Log Feed -->
+            <div class="feed-card">
+              <div class="feed-toolbar">
+                <div class="feed-filter" role="group" aria-label="Log filter">
+                  <button type="button" id="btn-feed-calls" class="filter-btn active" data-feed-filter="calls">Calls &amp; APRS</button>
+                  <button type="button" id="btn-feed-raw" class="filter-btn" data-feed-filter="all">All Raw Logs</button>
+                </div>
+                <div class="feed-actions">
+                  <button type="button" id="btn-feed-save" class="btn-text">Save Log (.txt)</button>
+                  <button type="button" id="btn-feed-clear" class="btn-text">Clear</button>
+                </div>
+              </div>
+              <div id="monitor-feed" class="monitor-feed" aria-live="polite">
+                <div class="feed-empty">Connect your radio to see live calls, decoded APRS packets, and radio logs.</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </section>
+
     <!-- What's New & Troubleshooting -->
     <section class="info-section" aria-label="Features and troubleshooting">
       <div class="info-block">
         <h2 class="section-heading">What's New in Ultra 62</h2>
         <div class="mini-grid">
           <article class="mini-card">
-            <h3>Live Band Scope</h3>
-            <p>Real-time RF spectrum sweep directly on the C62 screen so you can spot active frequencies at a glance.</p>
+            <h3>D-STAR RX &amp; TX</h3>
+            <p>Full D-STAR digital voice receive and transmit with MY/UR/RPT callsigns, slow-data text messages, and simplex/repeater channels.</p>
           </article>
           <article class="mini-card">
-            <h3>APRS RX &amp; TX</h3>
-            <p>Built-in 1200-baud AFSK packet radio with APRS beacons, message decode, and transmission right from the handheld.</p>
+            <h3>On-Radio APRS Beacons</h3>
+            <p>Built-in 1200-baud AFSK packet radio with on-radio APRS position beacons, message decode, and transmission right from the handheld.</p>
           </article>
           <article class="mini-card">
-            <h3>P25 Phase 1 &amp; Trunking</h3>
-            <p>Full P25 conventional and control-channel trunking support with IMBE voice decode and TX in the Full edition.</p>
+            <h3>NXDN48 TX &amp; Multi-Mode Digital</h3>
+            <p>NXDN48 voice TX alongside P25 Phase 1 + Trunking, YSF (DN/VW + TX), DMR Voice &amp; TX, TETRA, M17, and classic analog FM.</p>
           </article>
           <article class="mini-card">
-            <h3>Multi-Mode Digital</h3>
-            <p>YSF (DN/VW + TX), DMR Voice &amp; TX, TETRA, NXDN, M17, and classic analog FM in one pocket radio.</p>
+            <h3>Dual-Watch &amp; Range Scanner</h3>
+            <p>Monitor two frequencies at once with Dual-Watch, sweep any frequency range automatically, or view signals live on the Band Scope.</p>
+          </article>
+          <article class="mini-card">
+            <h3>On-Radio Channel Editor</h3>
+            <p>Add, rename, and tweak channels directly on the C62 keypad without a PC &mdash; or build full multi-mode channel lists right in Tab 2.</p>
+          </article>
+          <article class="mini-card">
+            <h3>Browser Live Monitor &amp; Audio</h3>
+            <p>Mirror your radio's 160&times;128 screen, listen to live speaker audio, decode APRS packets, and press keypad buttons straight from Chrome or Edge.</p>
           </article>
         </div>
       </div>
@@ -327,16 +714,16 @@
         <h2 class="section-heading">Quick Troubleshooting</h2>
         <div class="mini-grid">
           <article class="mini-card">
-            <h3>Radio won't connect?</h3>
+            <h3>Radio won't connect in Flash / Channel Editor?</h3>
             <p>Confirm the screen is <strong>completely dark</strong> after holding the lower side key and turning the knob ON. Close CHIRP, CPS, or other serial apps.</p>
+          </article>
+          <article class="mini-card">
+            <h3>Live Monitor shows no data?</h3>
+            <p>Live Monitor uses <strong>normal power-on mode</strong> (NOT burn mode). Make sure the radio is turned on normally and no other tab is using the COM port.</p>
           </article>
           <article class="mini-card">
             <h3>No serial port listed?</h3>
             <p>Most Kenwood 2-pin cables use a CH340, CP2102, or FTDI chip. Make sure the cable is seated firmly and try another USB port.</p>
-          </article>
-          <article class="mini-card">
-            <h3>Screen turned on normally?</h3>
-            <p>You held the wrong key or released too early. Turn the radio OFF, hold the <strong>lower side key</strong> (below PTT), turn ON, and wait 1 second.</p>
           </article>
           <article class="mini-card">
             <h3>Interrupted mid-flash?</h3>
