@@ -1014,6 +1014,12 @@ async function runFlash() {
         state.manifest.dsp.md5,
         'DSP Firmware'
       );
+      if (dspBytes.length > FLASH_LIMITS.DSP_MAX) {
+        throw new BurnError(
+          `DSP firmware is too large (${dspBytes.length.toLocaleString()} bytes, max ${FLASH_LIMITS.DSP_MAX.toLocaleString()}).`,
+          'TOO_LARGE'
+        );
+      }
       writeQueue.push({
         label: 'DSP Firmware',
         addr: FLASH_ADDR.DSP,
@@ -1259,6 +1265,7 @@ function getChannelModeKey(ch) {
 function applyModeToChannel(ch, modeKey) {
   delete ch._nacInvalid;
   delete ch._ccsInvalid;
+  delete ch._dgIdInvalid;
   ch.p25Site = false;
   ch.siteIndex = null;
 
@@ -1343,7 +1350,7 @@ function buildNormalizedChannelModel() {
     if (ch._ccsInvalid) {
       throw new Error(`Channel ${rowNum} (${ch.name || 'unnamed'}): ${ch._ccsInvalid}`);
     }
-    if (ch._dgIdInvalid) {
+    if (ch.mode === OPMODE.YSF && ch._dgIdInvalid) {
       throw new Error(`Channel ${rowNum} (${ch.name || 'unnamed'}): YSF DG-ID must be 0 to 99`);
     }
 
@@ -1631,6 +1638,8 @@ function handleChannelTableEvent(e) {
     } else {
       ch.txHz = parseFreqMhz(raw);
       ch.rxOnly = false;
+      const rxOnlyChk = tr.querySelector('[data-field="fmRxOnly"]');
+      if (rxOnlyChk) rxOnlyChk.checked = false;
     }
     updateChannelCompileStatus();
     return;
@@ -2248,7 +2257,8 @@ function handleMonitorStatus(st) {
     : '---.---- MHz';
 
   const chName = st.ch ? st.ch : (st.vm === '0' ? 'VFO Mode' : 'Memory Channel');
-  els.monChannel.textContent = st.cn !== undefined && st.ch ? `#${Number(st.cn) + 1} \u00b7 ${chName}` : chName;
+  const cn = Number(st.cn);
+  els.monChannel.textContent = st.vm !== '0' && cn > 0 && st.ch ? `#${cn} \u00b7 ${chName}` : chName;
 
   const modeLetter = st.m || '';
   const modeName = MODE_LETTER_NAME[modeLetter] || modeLetter || '--';

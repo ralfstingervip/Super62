@@ -806,7 +806,7 @@ export function parseChannelListBin(input) {
     throw new Error(`bad OCHL image size ${size} (buffer ${data.length})`);
   }
   const expectedBodyEnd = HEADER_SIZE + nc * 20 + nf * 4 + ni * 12 + nl * 8 + nr * 20;
-  if (strAt < expectedBodyEnd || strAt > size) {
+  if (strAt !== expectedBodyEnd || strAt >= size || data[size - 1] !== 0) {
     throw new Error(`bad OCHL string table offset ${strAt}`);
   }
   const actualCrc = crc32(data, HEADER_SIZE, size - HEADER_SIZE);
@@ -938,6 +938,9 @@ export function parseChannelListBin(input) {
     const keysBase = contactsBase + nContacts * 8;
     const namesBase = keysBase + nKeys * 8;
     const extEnd = ext + dSize;
+    if (namesBase >= extEnd || data[extEnd - 1] !== 0) {
+      throw new Error(`bad DMRC table bounds (contacts=${nContacts}, keys=${nKeys}, size=${dSize})`);
+    }
 
     for (let i = 0; i < nContacts; i++) {
       const ident = view.getUint32(contactsBase + i * 8, true);
@@ -983,6 +986,10 @@ export function parseChannelListBin(input) {
     const ridsBase = tgsBase + nTg * 12;
     const sitesBase = ridsBase + nRid * 8;
     const ccsBase = sitesBase + nSite * 8;
+    const extEnd = ext + pSize;
+    if (nSite > 255 || ccsBase > extEnd) {
+      throw new Error(`bad P25X table bounds (tg=${nTg}, rid=${nRid}, site=${nSite}, size=${pSize})`);
+    }
     let totalCcs = 0;
     for (let i = 0; i < nSite; i++) {
       const firstCc = view.getUint16(sitesBase + i * 8 + 4, true);
@@ -990,7 +997,9 @@ export function parseChannelListBin(input) {
       if (firstCc + nCc > totalCcs) totalCcs = firstCc + nCc;
     }
     const pStrBase = ccsBase + totalCcs * 4;
-    const extEnd = ext + pSize;
+    if (pStrBase >= extEnd || data[extEnd - 1] !== 0) {
+      throw new Error(`bad P25X string table bounds (ccs=${totalCcs}, size=${pSize})`);
+    }
 
     for (let i = 0; i < nTg; i++) {
       const o = tgsBase + i * 12;
@@ -1461,19 +1470,26 @@ export function parseChannelListHeader(text) {
     if (name === "TETRA_FILTER") continue;
 
     if (name === "P25_CHANNEL") {
-      if (args.length !== 2 && args.length !== 3) {
-        throw new Error(`line ${line}: P25_CHANNEL takes 2 or 3 arguments`);
+      let rxOnly = true;
+      const pargs = args.slice();
+      if ((pargs.length === 3 || pargs.length === 4)
+          && (pargs[pargs.length - 1].trim() === "TX"
+              || pargs[pargs.length - 1].trim() === "RX_ONLY")) {
+        rxOnly = pargs.pop().trim() !== "TX";
       }
-      const chName = parseCStringArg(args[0], line);
-      const freq = evalNum(args[1], line);
+      if (pargs.length !== 2 && pargs.length !== 3) {
+        throw new Error(`line ${line}: P25_CHANNEL takes 2 or 3 arguments (plus optional TX/RX_ONLY)`);
+      }
+      const chName = parseCStringArg(pargs[0], line);
+      const freq = evalNum(pargs[1], line);
       if (freq < 1 || freq >= 0x100000000) {
-        throw new Error(`line ${line}: bad frequency ${args[1]}`);
+        throw new Error(`line ${line}: bad frequency ${pargs[1]}`);
       }
       let nac = null;
-      if (args.length === 3) {
-        nac = evalNum(args[2], line);
+      if (pargs.length === 3) {
+        nac = evalNum(pargs[2], line);
         if (nac < 0 || nac > 0xFFF) {
-          throw new Error(`line ${line}: P25 NAC ${args[2]}: 0 to 0xFFF`);
+          throw new Error(`line ${line}: P25 NAC ${pargs[2]}: 0 to 0xFFF`);
         }
       }
       channels.push({
@@ -1482,7 +1498,7 @@ export function parseChannelListHeader(text) {
         rxHz: freq,
         txHz: freq,
         bw: 12500,
-        rxOnly: true,
+        rxOnly,
         rxTone: "",
         txTone: "",
         dmrKey: "",
@@ -1580,19 +1596,26 @@ export function parseChannelListHeader(text) {
     }
 
     if (name === "YSF_CHANNEL") {
-      if (args.length !== 2 && args.length !== 3) {
-        throw new Error(`line ${line}: YSF_CHANNEL takes 2 or 3 arguments`);
+      let rxOnly = true;
+      const yargs = args.slice();
+      if ((yargs.length === 3 || yargs.length === 4)
+          && (yargs[yargs.length - 1].trim() === "TX"
+              || yargs[yargs.length - 1].trim() === "RX_ONLY")) {
+        rxOnly = yargs.pop().trim() !== "TX";
       }
-      const chName = parseCStringArg(args[0], line);
-      const freq = evalNum(args[1], line);
+      if (yargs.length !== 2 && yargs.length !== 3) {
+        throw new Error(`line ${line}: YSF_CHANNEL takes 2 or 3 arguments (plus optional TX/RX_ONLY)`);
+      }
+      const chName = parseCStringArg(yargs[0], line);
+      const freq = evalNum(yargs[1], line);
       if (freq < 1 || freq >= 0x100000000) {
-        throw new Error(`line ${line}: bad frequency ${args[1]}`);
+        throw new Error(`line ${line}: bad frequency ${yargs[1]}`);
       }
       let dgId = 0;
-      if (args.length === 3) {
-        dgId = evalNum(args[2], line);
+      if (yargs.length === 3) {
+        dgId = evalNum(yargs[2], line);
         if (dgId < 0 || dgId > 99) {
-          throw new Error(`line ${line}: YSF DG-ID ${args[2]}: 0 to 99`);
+          throw new Error(`line ${line}: YSF DG-ID ${yargs[2]}: 0 to 99`);
         }
       }
       channels.push({
@@ -1601,7 +1624,7 @@ export function parseChannelListHeader(text) {
         rxHz: freq,
         txHz: freq,
         bw: 12500,
-        rxOnly: true,
+        rxOnly,
         rxTone: "",
         txTone: "",
         dmrKey: "",
@@ -1934,21 +1957,25 @@ export function exportChannelListHeader(model) {
           const site = ch.siteIndex !== null && ch.siteIndex !== undefined ? p25Sites[ch.siteIndex] : null;
           const ccs = site?.ccs?.length ? site.ccs : (ch.siteCcs?.length ? ch.siteCcs : [rx]);
           lines.push(`P25_SITE(${name}, ${ccs.join(", ")})`);
-        } else if (bw === 25000 && (ch.nac === null || ch.nac === undefined)) {
+        } else if (bw === 25000 && (ch.nac === null || ch.nac === undefined) && ch.rxOnly !== false) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_P25)`);
         } else if (ch.nac !== null && ch.nac !== undefined) {
           const nacHex = `0x${Number(ch.nac).toString(16).toUpperCase().padStart(3, "0")}`;
-          lines.push(`P25_CHANNEL(${name}, ${rx}, ${nacHex})`);
+          const suffix = ch.rxOnly === false ? ", TX" : "";
+          lines.push(`P25_CHANNEL(${name}, ${rx}, ${nacHex}${suffix})`);
         } else {
-          lines.push(`P25_CHANNEL(${name}, ${rx})`);
+          const suffix = ch.rxOnly === false ? ", TX" : "";
+          lines.push(`P25_CHANNEL(${name}, ${rx}${suffix})`);
         }
       } else if (mode === OPMODE.YSF) {
-        if (bw === 25000 && !ch.dgId) {
+        if (bw === 25000 && !ch.dgId && ch.rxOnly !== false) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_YSF)`);
         } else if (ch.dgId) {
-          lines.push(`YSF_CHANNEL(${name}, ${rx}, ${ch.dgId})`);
+          const suffix = ch.rxOnly === false ? ", TX" : "";
+          lines.push(`YSF_CHANNEL(${name}, ${rx}, ${ch.dgId}${suffix})`);
         } else {
-          lines.push(`YSF_CHANNEL(${name}, ${rx})`);
+          const suffix = ch.rxOnly === false ? ", TX" : "";
+          lines.push(`YSF_CHANNEL(${name}, ${rx}${suffix})`);
         }
       } else if (mode === OPMODE.DSTAR) {
         if (bw === 25000 && ch.rxOnly) {

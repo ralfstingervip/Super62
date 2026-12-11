@@ -885,6 +885,9 @@ export class WebAudioPlayer {
 
   setMuted(muted) {
     this._muted = Boolean(muted);
+    if (!this._muted) {
+      this._nextTime = 0;
+    }
     if (this.gainNode && this.ctx) {
       this.gainNode.gain.setTargetAtTime(this._muted ? 0 : this._volume, this.ctx.currentTime, 0.008);
     }
@@ -917,12 +920,13 @@ export class WebAudioPlayer {
    * @param {boolean} [restart=false]
    */
   pushPcm(pcmFloat32, restart = false) {
-    if (!pcmFloat32 || pcmFloat32.length === 0) return;
+    if (this._muted || !pcmFloat32 || pcmFloat32.length === 0) return;
     const ctx = this._ensureContext();
     if (!ctx || !this.gainNode) return;
     if (ctx.state === "suspended") {
       ctx.resume().catch(() => {});
     }
+    if (ctx.state !== "running") return;
 
     const now = ctx.currentTime;
     if (
@@ -1045,7 +1049,7 @@ export class PclinkClient {
     this.demux.reset();
     this.onConnect?.(port);
 
-    this._readLoop().catch((err) => {
+    this._readLoopPromise = this._readLoop().catch((err) => {
       if (!this._closing) {
         this.onError?.(err);
       }
@@ -1078,8 +1082,25 @@ export class PclinkClient {
     } finally {
       const wasConnected = this._connected;
       this._connected = false;
-      if (wasConnected) {
-        this.onDisconnect?.(disconnectErr);
+      if (!this._closing) {
+        try {
+          await this._writeQueue;
+        } catch {
+          // ignore pending write errors
+        }
+        if (this.port) {
+          const port = this.port;
+          this.port = null;
+          try {
+            await port.close();
+          } catch {
+            // ignore close errors
+          }
+        }
+        this.audioPlayer?.reset();
+        if (wasConnected) {
+          this.onDisconnect?.(disconnectErr);
+        }
       }
     }
   }
@@ -1094,18 +1115,27 @@ export class PclinkClient {
     } catch {
       // ignore cancel errors
     }
+    if (this._readLoopPromise) {
+      try {
+        await this._readLoopPromise;
+      } catch {
+        // ignore read loop errors
+      }
+      this._readLoopPromise = null;
+    }
     try {
       await this._writeQueue;
     } catch {
       // ignore pending write errors
     }
     if (this.port) {
+      const port = this.port;
+      this.port = null;
       try {
-        await this.port.close();
+        await port.close();
       } catch {
         // ignore close errors
       }
-      this.port = null;
     }
     this.audioPlayer?.reset();
     this.onDisconnect?.(null);

@@ -34,6 +34,7 @@ export const FLASH_ADDR = Object.freeze({
 
 export const FLASH_LIMITS = Object.freeze({
   FIRMWARE_MAX: 0x100000, // 1,048,576 bytes (1 MB)
+  DSP_MAX:      0x100000, // 1,048,576 bytes (1 MB, 0x100000..0x1FFFFF)
   CHANNELS_MAX: 0x010000, // 65,536 bytes (64 KB)
   FULL_SIZE:    0x400000, // 4,194,304 bytes (4 MB)
 });
@@ -685,6 +686,9 @@ export class CskBurner {
    * @param {{ onProgress?: (sent: number, total: number) => void }} [opts]
    */
   async flashWrite(addr, data, { onProgress } = {}) {
+    if (!Number.isInteger(addr) || addr < 0) {
+      throw new BurnError(`Invalid flash address: ${addr}.`, 'INVALID_ARG');
+    }
     if (addr % FLASH_BLOCK_SIZE !== 0) {
       throw new BurnError(
         `Flash address 0x${addr.toString(16)} must be aligned to ${FLASH_BLOCK_SIZE} bytes.`,
@@ -693,6 +697,12 @@ export class CskBurner {
     }
     if (!data || data.length === 0) {
       throw new BurnError('Cannot write empty data to flash.', 'INVALID_ARG');
+    }
+    if (addr + data.length > FLASH_LIMITS.FULL_SIZE) {
+      throw new BurnError(
+        `Write at 0x${addr.toString(16)} (${data.length.toLocaleString()} bytes) exceeds 4 MB flash boundary.`,
+        'TOO_LARGE'
+      );
     }
 
     const totalLen = data.length;
