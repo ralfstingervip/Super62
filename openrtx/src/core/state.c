@@ -21,6 +21,9 @@
 #ifdef CONFIG_NVM_SAVE_ON_CHANGE
 #include "core/crc.h"
 #endif
+#ifdef CONFIG_P25
+#include "core/chlist.h"
+#endif
 
 state_t state;
 pthread_mutex_t state_mutex;
@@ -53,9 +56,14 @@ void state_init()
 
     /*
      * The VFO is stored from the current channel, maybe a receive-only one
-     * of a channel list: the VFO itself can always transmit
+     * of a channel list: the VFO itself can always transmit, except on a
+     * trunked P25 site channel.
      */
-    state.channel.rx_only = 0;
+#ifdef CONFIG_P25
+    if (state.channel.mode != OPMODE_P25
+        || (state.channel.p25.flags & CHLIST_P25_CH_SITE) == 0)
+#endif
+        state.channel.rx_only = 0;
 
 #ifdef CONFIG_CHEDITS
     /* The memory channels' edits (core/chedits.h) */
@@ -154,7 +162,10 @@ static void saveOnChange()
     settings = state.settings;
     vfo = vfoToStore();
     pthread_mutex_unlock(&state_mutex);
-    vfo.rx_only = 0; /* As at state_init() */
+#ifdef CONFIG_P25
+    if (vfo.mode != OPMODE_P25 || (vfo.p25.flags & CHLIST_P25_CH_SITE) == 0)
+#endif
+        vfo.rx_only = 0; /* As at state_init() */
 
     // Never store a brightness of 0, as in state_terminate()
     if (settings.brightness == 0)

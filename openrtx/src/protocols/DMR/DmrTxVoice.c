@@ -16,12 +16,14 @@
 #include "core/audio_stream.h"
 #include "core/roger_beep.h"
 #include "hwconfig.h" /* CONFIG_DMR_SECTION */
+#ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrCrypt.h"
+#include "protocols/DMR/DmrTx.h"
+#include "protocols/DMR/DmrVoice.h"
+#endif
 #ifdef CONFIG_REMOTE_AUDIO
 #include "interfaces/remote_audio.h"
 #endif
-#include "protocols/DMR/DmrTx.h"
-#include "protocols/DMR/DmrVoice.h"
 #ifdef __ZEPHYR__
 #include <zephyr/kernel.h>
 #endif
@@ -80,16 +82,35 @@
 
 /* Queue from the encoding thread to the rtx thread */
 static pthread_mutex_t queueMutex = PTHREAD_MUTEX_INITIALIZER;
-/* Each frame's 49 bits before the FEC: encrypted, if at all, when sent */
+/* Each frame's bits before FEC: 49 for AMBE+2 (DMR/NXDN/YSF), 88 for IMBE */
+#define VOICE_BITS_MAX 88
 typedef char ambeBits[49];
-static ambeBits queue[QUEUE_FRAMES] LARGE;
+typedef char voiceBits[VOICE_BITS_MAX];
+static voiceBits queue[QUEUE_FRAMES] LARGE;
 static unsigned queueHead;
 static unsigned queueCount;
+static bool codecImbe;
 
 /* Encoding thread only. The encoder is made once and kept: mbelib-neo's
  * allocator on the C62 never frees (lib/mbelib-neo/openrtx_alloc.c) */
 static mbe_ambe2450_encoder *encoder;
+static bool encoderFailed;
+#ifdef CONFIG_P25_TX_VOICE
+static mbe_imbe4400_encoder *imbeEncoder;
+static bool imbeEncoderFailed;
+#endif
+#ifdef __ZEPHYR__
+/* Shared DTCM vocoder scratchpad and 48 kB PSRAM stack (openrtx_alloc.c):
+ * RX speech decoders stop before TX voice starts, never concurrent. */
+extern mbe_parms mbeDtcmCur, mbeDtcmPrev, mbeDtcmEnh;
+extern uint8_t mbeOpenrtxThreadStack[THREAD_STACK];
+extern void mbe_openrtxInitOnce(void);
+#define curMp mbeDtcmCur
+#define prevMp mbeDtcmPrev
+#define prevMpEnhanced mbeDtcmEnh
+#else
 static mbe_parms curMp LARGE, prevMp LARGE, prevMpEnhanced LARGE;
+#endif
 static float in[FRAME_SAMPLES] LARGE;
 static stream_sample_t micBuf[2 * MIC_FRAME] LARGE __attribute__((aligned(4)));
 /* In RAM: the filter runs on every sample (about 1.3 M multiplies a second) */
@@ -116,7 +137,7 @@ static volatile size_t tailLen;
 #define TONE_ID_MAX 122
 static volatile bool finishRequest; /* Set by the rtx thread */
 static volatile bool finished;      /* The last frame is queued */
-static ambeBits quietFrame LARGE;   /* Silence encoded: pads the last burst */
+static voiceBits quietFrame LARGE;  /* Silence encoded: pads the last burst */
 static ambeBits silentBits; /* DMR's silence frame: fills a burst late */
 static volatile bool quietKnown;
 
@@ -131,9 +152,6 @@ static float agcPeaks[AGC_PEAKS];
 static unsigned agcPos;
 static float agcGain;
 
-#ifdef __ZEPHYR__
-static uint8_t threadStack[THREAD_STACK] LARGE __attribute__((aligned(8)));
-#endif
 static pthread_t thread;
 static pthread_attr_t attr;
 static pathId micPath = -1;
@@ -143,7 +161,7 @@ static bool remote; /* This call's speech is the computer's, at 8 kHz */
 static volatile bool running;
 static volatile bool stopRequest;
 
-static void push(const ambeBits f)
+static void push(const char *f, size_t nbits)
 {
     pthread_mutex_lock(&queueMutex);
     /* On overflow drop the oldest frame */
@@ -151,7 +169,10 @@ static void push(const ambeBits f)
         queueHead = (queueHead + 1) % QUEUE_FRAMES;
         queueCount--;
     }
-    memcpy(queue[(queueHead + queueCount) % QUEUE_FRAMES], f, sizeof(ambeBits));
+    unsigned dst = (queueHead + queueCount) % QUEUE_FRAMES;
+    if (nbits < sizeof(voiceBits))
+        memset(queue[dst], 0, sizeof(voiceBits));
+    memcpy(queue[dst], f, nbits);
     queueCount++;
     pthread_mutex_unlock(&queueMutex);
 }
@@ -286,11 +307,19 @@ static void encode(void)
 
 static void encodeRaw(bool quiet)
 {
-    ambeBits f;
+    voiceBits f;
+    size_t nbits = codecImbe ? 88u : 49u;
+    int rc;
 #ifdef __ZEPHYR__
     uint32_t start = k_cycle_get_32();
 #endif
-    if (mbe_encodeAmbe2450Parms(encoder, in, f, &curMp, &prevMp) < 0)
+#ifdef CONFIG_P25_TX_VOICE
+    if (codecImbe)
+        rc = mbe_encodeImbe4400Parms(imbeEncoder, in, f, &curMp, &prevMp);
+    else
+#endif
+        rc = mbe_encodeAmbe2450Parms(encoder, in, f, &curMp, &prevMp);
+    if (rc < 0)
         return;
     mbe_moveMbeParms(&curMp, &prevMp);
 #ifdef __ZEPHYR__
@@ -299,10 +328,10 @@ static void encodeRaw(bool quiet)
         statEncodeUs = us;
 #endif
     if (quiet && !quietKnown) {
-        memcpy(quietFrame, f, sizeof(ambeBits));
+        memcpy(quietFrame, f, nbits);
         quietKnown = true;
     }
-    push(f);
+    push(f, nbits);
     statFrames++;
 }
 
@@ -345,10 +374,29 @@ static void encodeTail(void)
     encodeRaw(true);
 
     size_t len = tailLen;
+    if (codecImbe) {
+        float phase = 0.0f;
+        for (size_t i = 0; i < len; i++) {
+            if (tail[i] == 0) {
+                memset(in, 0, sizeof(in));
+                phase = 0.0f;
+            } else {
+                float step = 2.0f * (float)M_PI * (float)tail[i] / 8000.0f;
+                for (unsigned k = 0; k < FRAME_SAMPLES; k++) {
+                    in[k] = 0.35f * sinf(phase);
+                    phase += step;
+                    if (phase >= 2.0f * (float)M_PI)
+                        phase -= 2.0f * (float)M_PI;
+                }
+            }
+            encodeRaw(false);
+        }
+        return;
+    }
     for (size_t i = 0; i < len; i++) {
         ambeBits f;
         toneFrame(tail[i], f);
-        push(f);
+        push(f, sizeof(ambeBits));
         statFrames++;
     }
 }
@@ -358,6 +406,7 @@ static void encodeTail(void)
  * the encoding thread: mbelib-neo's decoder needs more stack than the rtx
  * thread's (it overflowed there).
  */
+#ifdef CONFIG_DMR_TX
 static void silentInit(void)
 {
     static uint8_t speech[216], burst[264];
@@ -370,6 +419,7 @@ static void silentInit(void)
     dmrVoice_frames(burst, frames);
     mbe_decodeAmbe3600x2450Frame(frames[0], silentBits, NULL);
 }
+#endif
 
 #ifdef CONFIG_REMOTE_AUDIO
 /**
@@ -398,7 +448,10 @@ static void encodeRemote(void)
 static void *encodeThread(void *arg)
 {
     (void)arg;
-    silentInit();
+#ifdef CONFIG_DMR_TX
+    if (!codecImbe)
+        silentInit();
+#endif
     firInit();
 #ifdef CONFIG_REMOTE_AUDIO
     if (remote) {
@@ -410,8 +463,10 @@ static void *encodeThread(void *arg)
     streamId stream = audioStream_start(micPath, micBuf, 2 * MIC_FRAME,
                                         MIC_RATE,
                                         STREAM_INPUT | BUF_CIRC_DOUBLE);
-    if (stream < 0)
+    if (stream < 0) {
+        finished = true;
         return NULL;
+    }
 
     while (!stopRequest && audioPath_getStatus(micPath) == PATH_OPEN) {
         if (finishRequest) {
@@ -441,16 +496,44 @@ static void *encodeThread(void *arg)
     return NULL;
 }
 
-bool dmrTxVoice_start(void)
+static bool startCommon(bool imbe)
 {
     if (running)
         return true;
 
-    if (encoder == NULL)
-        encoder = mbe_ambe2450EncoderAlloc();
-    if (encoder == NULL)
+#ifdef __ZEPHYR__
+    mbe_openrtxInitOnce();
+#endif
+    codecImbe = imbe;
+#ifdef CONFIG_P25_TX_VOICE
+    if (imbe) {
+        if (imbeEncoderFailed)
+            return false;
+        if (imbeEncoder == NULL) {
+            imbeEncoder = mbe_imbe4400EncoderAlloc();
+            if (imbeEncoder == NULL) {
+                imbeEncoderFailed = true;
+                return false;
+            }
+        }
+        mbe_imbe4400EncoderReset(imbeEncoder);
+    } else
+#else
+    if (imbe)
         return false;
-    mbe_ambe2450EncoderReset(encoder);
+#endif
+    {
+        if (encoderFailed)
+            return false;
+        if (encoder == NULL) {
+            encoder = mbe_ambe2450EncoderAlloc();
+            if (encoder == NULL) {
+                encoderFailed = true;
+                return false;
+            }
+        }
+        mbe_ambe2450EncoderReset(encoder);
+    }
     mbe_initMbeParms(&curMp, &prevMp, &prevMpEnhanced);
 
     pthread_mutex_lock(&queueMutex);
@@ -486,7 +569,7 @@ bool dmrTxVoice_start(void)
     stopRequest = false;
     pthread_attr_init(&attr);
 #ifdef __ZEPHYR__
-    pthread_attr_setstack(&attr, threadStack, THREAD_STACK);
+    pthread_attr_setstack(&attr, mbeOpenrtxThreadStack, THREAD_STACK);
 #else
     pthread_attr_setstacksize(&attr, THREAD_STACK);
 #endif
@@ -496,6 +579,16 @@ bool dmrTxVoice_start(void)
         micPath = -1;
     }
     return running;
+}
+
+bool dmrTxVoice_start(void)
+{
+    return startCommon(false);
+}
+
+bool dmrTxVoice_startImbe(void)
+{
+    return startCommon(true);
 }
 
 void dmrTxVoice_stop(void)
@@ -516,18 +609,25 @@ void dmrTxVoice_stop(void)
  *
  * @return false if they are not ready.
  */
-static bool take(ambeBits *bits, unsigned n)
+static bool takeRaw(void *dst, size_t elemSize, unsigned n)
 {
+    uint8_t *out = (uint8_t *)dst;
     pthread_mutex_lock(&queueMutex);
-    bool last = finished && quietKnown && (queueCount > 0);
+    bool last = finished && (queueCount > 0);
     bool ready = running && ((queueCount >= n) || last);
     if (ready) {
         for (unsigned i = 0; i < n; i++) {
             if (queueCount == 0) {
-                memcpy(bits[i], quietFrame, sizeof(ambeBits));
+                if (quietKnown)
+                    memcpy(out + i * elemSize, quietFrame, elemSize);
+                else if (i > 0)
+                    memcpy(out + i * elemSize, out + (i - 1) * elemSize,
+                           elemSize);
+                else
+                    memset(out + i * elemSize, 0, elemSize);
                 continue;
             }
-            memcpy(bits[i], queue[queueHead], sizeof(ambeBits));
+            memcpy(out + i * elemSize, queue[queueHead], elemSize);
             queueHead = (queueHead + 1) % QUEUE_FRAMES;
             queueCount--;
         }
@@ -536,6 +636,80 @@ static bool take(ambeBits *bits, unsigned n)
     return ready;
 }
 
+static bool take(ambeBits *bits, unsigned n)
+{
+    return takeRaw(bits, sizeof(ambeBits), n);
+}
+
+bool dmrTxVoice_frames49(char bits[5][49])
+{
+    if (codecImbe || !takeRaw(bits, 49, 5)) {
+        statUnderruns++;
+        return false;
+    }
+    return true;
+}
+
+#ifdef CONFIG_P25_TX_VOICE
+static void linearToImbe(int lin, uint8_t *vec, uint8_t *bit)
+{
+    static const uint8_t base[8] = { 0, 23, 46, 69, 92, 107, 122, 137 };
+    static const uint8_t len[8] = { 23, 23, 23, 23, 15, 15, 15, 7 };
+
+    for (int u = 0; u < 8; u++) {
+        if (lin < (int)(base[u] + len[u])) {
+            *vec = (uint8_t)u;
+            *bit = (uint8_t)((len[u] - 1) - (lin - base[u]));
+            return;
+        }
+    }
+    *vec = 7u;
+    *bit = 0u;
+}
+
+static void imbePackFrame(const char imbeFr[8][23], uint8_t out[18])
+{
+    memset(out, 0, 18);
+    for (int d = 0; d < 72; d++) {
+        int col = d / 3;
+        int pair = d % 3;
+        int linA = (2 * pair) * 24 + col;
+        int linB = (2 * pair + 1) * 24 + col;
+        int linMsb = ((col & 1) == 0) ? linA : linB;
+        int linLsb = ((col & 1) == 0) ? linB : linA;
+        uint8_t vM, bM, vL, bL;
+        linearToImbe(linMsb, &vM, &bM);
+        linearToImbe(linLsb, &vL, &bL);
+        uint8_t dibit =
+            (uint8_t)(((imbeFr[vM][bM] & 1) << 1) | (imbeFr[vL][bL] & 1));
+        out[d >> 2] |= (uint8_t)(dibit << (6 - 2 * (d & 3)));
+    }
+}
+
+bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
+{
+    static voiceBits bits[9];
+    static char imbeFr[8][23];
+
+    if (!codecImbe || !takeRaw(bits, 88, 9)) {
+        statUnderruns++;
+        return false;
+    }
+    for (int i = 0; i < 9; i++) {
+        mbe_encodeImbe7200x4400Frame(bits[i], imbeFr);
+        imbePackFrame(imbeFr, frames[i]);
+    }
+    return true;
+}
+#else
+bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
+{
+    (void)frames;
+    return false;
+}
+#endif
+
+#ifdef CONFIG_DMR_TX
 bool dmrTxVoice_frames72(uint8_t *vch)
 {
     /* Static: the rtx thread calls this, and its stack is small */
@@ -579,6 +753,23 @@ bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
     dmrVoice_pack(frames, speech);
     return true;
 }
+#else
+bool dmrTxVoice_frames72(uint8_t *vch)
+{
+    (void)vch;
+    return false;
+}
+
+bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
+                      unsigned pos)
+{
+    (void)speech;
+    (void)key;
+    (void)mi;
+    (void)pos;
+    return false;
+}
+#endif
 
 void dmrTxVoice_finish(const uint16_t *tones, size_t n)
 {
@@ -639,6 +830,11 @@ bool dmrTxVoice_start(void)
     return false;
 }
 
+bool dmrTxVoice_startImbe(void)
+{
+    return false;
+}
+
 void dmrTxVoice_stop(void)
 {
 }
@@ -656,6 +852,18 @@ bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
 bool dmrTxVoice_frames72(uint8_t *vch)
 {
     (void)vch;
+    return false;
+}
+
+bool dmrTxVoice_frames49(char bits[5][49])
+{
+    (void)bits;
+    return false;
+}
+
+bool dmrTxVoice_framesImbe(uint8_t frames[9][18])
+{
+    (void)frames;
     return false;
 }
 

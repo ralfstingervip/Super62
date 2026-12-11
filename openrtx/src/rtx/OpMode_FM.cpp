@@ -53,6 +53,13 @@ void _setVolume()
 }
 #endif
 
+#if defined(CONFIG_FAST_COPY) || defined(CONFIG_SPECTRUM)
+static bool borrowed;
+#endif
+#ifdef CONFIG_SPECTRUM
+static bool rxChanOpen;
+#endif
+
 OpMode_FM::OpMode_FM() : rfSqlOpen(false), sqlOpen(false), enterRx(true)
 {
 }
@@ -67,6 +74,9 @@ void OpMode_FM::enable()
     rfSqlOpen = false;
     sqlOpen   = false;
     enterRx   = true;
+    #ifdef CONFIG_SPECTRUM
+    rxChanOpen = false;
+    #endif
 }
 
 /*
@@ -169,6 +179,15 @@ void OpMode_FM::disable()
     #ifdef CONFIG_BCAST_FM
     bcast_halt();
     #endif
+    #ifdef CONFIG_SPECTRUM
+    spectrum_stop();
+    if(borrowed)
+        spectrum_run(false);
+    rxChanOpen = false;
+    #endif
+    #if defined(CONFIG_FAST_COPY) || defined(CONFIG_SPECTRUM)
+    borrowed = false;
+    #endif
     radio_disableRtx();
     rfSqlOpen = false;
     sqlOpen   = false;
@@ -255,7 +274,6 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
     #if defined(CONFIG_FAST_COPY) || defined(CONFIG_SPECTRUM)
     // Fast copy or the spectrum view has the radio: no reception, no
     // transmission
-    static bool borrowed;
     bool borrow = false;
     unsigned int borrowSleepMs = 10;
     #ifdef CONFIG_FAST_COPY
@@ -264,7 +282,7 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
     #ifdef CONFIG_SPECTRUM
     if(!borrow)
     {
-        borrow = spectrum_run(sqlOpen);
+        borrow = spectrum_run(rxChanOpen);
         // The sweep sleeps through each point's settle time already: only
         // a short yield here, not another 10 ms per point
         borrowSleepMs = 1;
@@ -278,7 +296,11 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
             audioOpen = false;
             afOn = false;
         }
+        rfSqlOpen = false;
         sqlOpen = false;
+        #ifdef CONFIG_SPECTRUM
+        rxChanOpen = false;
+        #endif
         borrowed = true;
         // Not receiving: the rtx RSSI filter skips the swept points and
         // starts again from a fresh reading at the rx frequency
@@ -321,7 +343,11 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         // A squelch at the noise floor is always open: the scope sweeps on,
         // silent, rather than holding on noise for good
         if((squelch <= SPECTRUM_SQL_FLOOR_DBM) && spectrum_requested())
+        {
             rfSql = false;
+            if(status->rxToneEn == 0)
+                rfSqlOpen = false;
+        }
         #endif
         bool toneSql = ((status->rxToneEn == 1) && radio_checkRxDigitalSquelch());
         chanOpen = rfSql || toneSql;
@@ -378,6 +404,9 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         #endif
 
         sqlOpen = chanOpen && audioOpen;
+        #ifdef CONFIG_SPECTRUM
+        rxChanOpen = chanOpen;
+        #endif
     }
 
     #ifdef CONFIG_REPLAY
@@ -412,6 +441,9 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         audioOpen = false;
         afOn = false;
         sqlOpen = false;
+        #ifdef CONFIG_SPECTRUM
+        rxChanOpen = false;
+        #endif
         radio_disableRtx();
 
         #ifdef CONFIG_ROGER_BEEP
@@ -479,6 +511,9 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         status->opStatus = OFF;
         enterRx = true;
         sqlOpen = false;  // Force squelch to be redetected.
+        #ifdef CONFIG_SPECTRUM
+        rxChanOpen = false;
+        #endif
     }
 
     // Led control logic

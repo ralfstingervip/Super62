@@ -35,6 +35,11 @@ int mbe_encoder_frontend_open(struct mbe_encoder_frontend* fe);
 void mbe_encoder_frontend_close(struct mbe_encoder_frontend* fe);
 /* Restore the freshly opened analysis state (the tables are kept). */
 void mbe_encoder_frontend_reset(struct mbe_encoder_frontend* fe);
+#ifdef MBE_OPENRTX
+/* OpenRTX: share one analysis front end (38 kB + FFT/ACF plans) between the
+ * mutually exclusive AMBE+2 and IMBE encoders so both fit in the 64 kB pool. */
+struct mbe_encoder_frontend* mbe_openrtx_shared_frontend(void);
+#endif
 
 /* Whether every sample is finite and of magnitude at most 2^20. The library
  * may be compiled with MBELIB_ENABLE_FAST_MATH (-ffast-math, /fp:fast), under

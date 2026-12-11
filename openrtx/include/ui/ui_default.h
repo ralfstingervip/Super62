@@ -80,7 +80,14 @@ enum uiScreen
     CALLS_MENU,
     SETTINGS_NXDN,
     SETTINGS_REPEATER,
-    SPECTRUM_MENU
+    SPECTRUM_MENU,
+    APRS_MENU,
+    APRS_LIST,
+    APRS_DETAIL,
+    SETTINGS_P25,
+    P25_RECENT,
+    SETTINGS_YSF,
+    YSF_RECENT
 };
 
 /* The call history (0 on the main screens): the calls saved on the radio,
@@ -124,6 +131,9 @@ enum menuItems
 #ifdef CONFIG_SPECTRUM
     M_SPECTRUM,
 #endif
+#ifdef CONFIG_APRS
+    M_APRS,
+#endif
 #ifdef CONFIG_TETRA
     M_MESSAGES,
     M_ACTIVITY,
@@ -161,6 +171,12 @@ enum settingsItems
 #endif
 #ifdef CONFIG_NXDN_RX
     S_NXDN,
+#endif
+#ifdef CONFIG_P25
+    S_P25,
+#endif
+#ifdef CONFIG_YSF
+    S_YSF,
 #endif
     S_ACCESSIBILITY,
     S_RESET2DEFAULTS,
@@ -313,6 +329,34 @@ enum settingsDmrItems
 #endif
 #ifdef CONFIG_TETRA_CALLREC
     DMR_SAVE_CALLS,
+#endif
+};
+#endif
+
+#ifdef CONFIG_P25
+enum settingsP25Items
+{
+    P25_S_NAC = 0,
+    P25_S_FOLLOW,
+    P25_S_ENC,
+#ifdef CONFIG_P25_TX
+    P25_S_TX_NAC,
+    P25_S_TX_TG,
+    P25_S_TX_ID,
+    P25_S_POWER,
+#endif
+};
+#endif
+
+#ifdef CONFIG_YSF
+enum settingsYsfItems
+{
+    S_YSF_DGID = 0,
+#ifdef CONFIG_YSF_TX
+    S_YSF_TX_DGID,
+    S_YSF_CALLSIGN,
+    S_YSF_RADIO_ID,
+    S_YSF_POWER,
 #endif
 };
 #endif
@@ -494,6 +538,11 @@ typedef struct ui_state_t
     uint8_t spec_step_index;
     bool spec_from_menu;
 #endif
+#ifdef CONFIG_APRS
+    // APRS detail: the station shown, and how many lines it is scrolled
+    char aprs_call[10];
+    uint8_t aprs_scroll;
+#endif
 #if defined(CONFIG_UI_NO_KEYBOARD)
     uint8_t macro_menu_selected;
 #endif // UI_NO_KEYBOARD
@@ -512,6 +561,11 @@ uint32_t _ui_spectrumStep(uint8_t zoom);
 
 /** @return the strongest point of a sweep, or -1 before the first. */
 int _ui_spectrumPeak(const struct spectrumSweep *s);
+#endif
+
+#ifdef CONFIG_APRS
+/** @return the aprs_presets[] index of the APRS frequency, -1 for none. */
+int _ui_aprsPreset(void);
 #endif
 
 #ifdef CONFIG_SELFTEST
@@ -627,6 +681,14 @@ uint8_t _ui_settingsItemAt(uint8_t row, uint8_t mode);
 extern const char *settings_dmr_items[];
 extern const uint8_t settings_dmr_num;
 extern const uint8_t settings_nxdn_num;
+#endif
+#ifdef CONFIG_P25
+extern const char *settings_p25_items[];
+extern const uint8_t settings_p25_num;
+#endif
+#ifdef CONFIG_YSF
+extern const char *settings_ysf_items[];
+extern const uint8_t settings_ysf_num;
 #endif
 extern const char *backup_restore_items[];
 

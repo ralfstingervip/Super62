@@ -21,10 +21,11 @@
 #else
 #define UI_THREAD_STKSIZE     2048
 #endif
-#if defined(PLATFORM_C62) && defined(CONFIG_TETRA)
+#if defined(PLATFORM_C62) && (defined(CONFIG_TETRA) || defined(CONFIG_APRS))
 /*
  * The TETRA mode decodes in the rtx thread: libtetra needs up to about 1.5
- * KB (Viterbi, MAC, SDS), plus the event callback and newlib's snprintf.
+ * KB (Viterbi, MAC, SDS), plus the event callback and newlib's snprintf. APRS decodes and
+ * parses a 330 byte frame there too.
  */
 #define RTX_THREAD_STKSIZE    4096
 #elif defined(PLATFORM_C62)

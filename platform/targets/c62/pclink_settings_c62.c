@@ -129,6 +129,16 @@ static const struct item items[] = {
     { "nsave", SAVED, 0, 1, OPMODE_NXDN },
 #endif
 #endif
+/* P25 */
+#ifdef CONFIG_P25
+    { "pnac", NUMBER, 0, 4096, 0 },
+    { "pfol", ON, 0, 1, 0 },
+    { "penc", ON, 0, 1, 0 },
+#endif
+/* YSF */
+#ifdef CONFIG_YSF
+    { "ydgid", NUMBER, 0, 99, 0 },
+#endif
     /* Accessibility */
     { "latch", ON, 0, 1, 0 },
     { "vp", NUMBER, vpNone, vpHigh, 0 },
@@ -238,6 +248,18 @@ static uint32_t get(const settings_t *s, const struct item *it)
     if (!strcmp(k, "ntxid"))
         return s->nxdnTxId;
 #endif
+#endif
+#ifdef CONFIG_P25
+    if (!strcmp(k, "pnac"))
+        return s->p25Nac;
+    if (!strcmp(k, "pfol"))
+        return !s->p25NoFollow;
+    if (!strcmp(k, "penc"))
+        return s->p25ShowEnc;
+#endif
+#ifdef CONFIG_YSF
+    if (!strcmp(k, "ydgid"))
+        return s->ysfDgId;
 #endif
     if (!strcmp(k, "latch"))
         return s->macroMenuLatch;
@@ -351,6 +373,18 @@ static void set(settings_t *s, const struct item *it, uint32_t v)
     else if (!strcmp(k, "ntxid"))
         s->nxdnTxId = v;
 #endif
+#endif
+#ifdef CONFIG_P25
+    else if (!strcmp(k, "pnac"))
+        s->p25Nac = (uint16_t)v;
+    else if (!strcmp(k, "pfol"))
+        s->p25NoFollow = !v;
+    else if (!strcmp(k, "penc"))
+        s->p25ShowEnc = v;
+#endif
+#ifdef CONFIG_YSF
+    else if (!strcmp(k, "ydgid"))
+        s->ysfDgId = (uint8_t)v;
 #endif
     else if (!strcmp(k, "latch"))
         s->macroMenuLatch = v;

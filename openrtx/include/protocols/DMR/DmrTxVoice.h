@@ -30,6 +30,14 @@ extern "C" {
 bool dmrTxVoice_start(void);
 
 /**
+ * Start IMBE 7200x4400 encoding (P25 Phase 1): microphone on, encoding thread
+ * started in IMBE mode.
+ *
+ * @return true if started.
+ */
+bool dmrTxVoice_startImbe(void);
+
+/**
  * Stop: the encoding thread ended, the microphone off.
  */
 void dmrTxVoice_stop(void);
@@ -56,6 +64,25 @@ bool dmrTxVoice_burst(uint8_t *speech, const uint8_t *key, uint32_t mi,
  * @return false if four frames are not ready yet (vch left untouched).
  */
 bool dmrTxVoice_frames72(uint8_t *vch);
+
+/**
+ * The speech of the next YSF DN (DT=2) superframe: five AMBE+2 2450 frames
+ * (49 bits each, one bit per byte).
+ *
+ * @param bits: 5 x 49 bits, one bit per byte, for ysfTx_dnFrame().
+ * @return false if five frames are not ready yet (bits left untouched).
+ */
+bool dmrTxVoice_frames49(char bits[5][49]);
+
+/**
+ * The speech of the next P25 Phase 1 LDU1/LDU2 superframe: nine IMBE
+ * 7200x4400 frames FEC-coded and TIA-102.BABA §7.5 interleaved (144 bits =
+ * 18 bytes each, MSB first).
+ *
+ * @param frames: 9 x 18 bytes, for p25Tx_ldu1() / p25Tx_ldu2().
+ * @return false if nine frames are not ready yet (frames left untouched).
+ */
+bool dmrTxVoice_framesImbe(uint8_t frames[9][18]);
 
 /**
  * End the speech: what the microphone has given so far is encoded, then

@@ -21,6 +21,12 @@
 #ifdef CONFIG_NXDN_TX
 #include "protocols/NXDN/NxdnTx.h"
 #endif
+#ifdef CONFIG_P25_TX
+#include "protocols/P25/P25Tx.h"
+#endif
+#ifdef CONFIG_YSF_TX
+#include "protocols/YSF/YsfTx.h"
+#endif
 #include "protocols/TETRA/TetraCallRec.h"
 #include "interfaces/audio.h"
 #ifdef CONFIG_MEMCH
@@ -1448,10 +1454,12 @@ int _ui_getInfoValueName(char *buf, uint8_t max_len, uint8_t index)
     if(index >= info_num) return -1;
     switch(index)
     {
-        case 0: // Git Version, without the "super62-" of the tags
+        case 0: // Git Version, without the "ultra62-" or "super62-" of the tags
         {
             const char *v = GIT_VERSION;
-            if(strncmp(v, "super62-", 8) == 0)
+            if(strncmp(v, "ultra62-", 8) == 0)
+                v += 8;
+            else if(strncmp(v, "super62-", 8) == 0)
                 v += 8;
             sniprintf(buf, max_len, "%s", v);
         }
@@ -1541,10 +1549,22 @@ static const uint8_t channelModes[] = { OPMODE_FM, OPMODE_DMR, OPMODE_M17,
 #ifdef CONFIG_NXDN_RX
                                         OPMODE_NXDN,
 #endif
+#ifdef CONFIG_P25
+                                        OPMODE_P25,
+#endif
+#ifdef CONFIG_YSF
+                                        OPMODE_YSF,
+#endif
                                       };
 static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA",
 #ifdef CONFIG_NXDN_RX
                                           "NXDN",
+#endif
+#ifdef CONFIG_P25
+                                          "P25",
+#endif
+#ifdef CONFIG_YSF
+                                          "YSF",
 #endif
                                         };
 #define CHANNEL_MODES (sizeof(channelModes) / sizeof(channelModes[0]))
@@ -2239,6 +2259,186 @@ void _ui_drawSettingsNxdn(ui_state_t* ui_state)
 }
 #endif
 
+#ifdef CONFIG_P25
+static int _ui_getP25EntryName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= settings_p25_num)
+        return -1;
+    sniprintf(buf, max_len, "%s", settings_p25_items[index]);
+    return 0;
+}
+
+static int _ui_getP25ValueName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= settings_p25_num)
+        return -1;
+    switch (index) {
+        case P25_S_NAC:
+            if (last_state.settings.p25Nac == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%03X",
+                          (unsigned)((last_state.settings.p25Nac - 1u)
+                                     & 0x0FFFu));
+            break;
+        case P25_S_FOLLOW:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.p25NoFollow ? currentLanguage->off
+                                                      : currentLanguage->on);
+            break;
+        case P25_S_ENC:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.p25ShowEnc ? "Show" : "Skip");
+            break;
+#ifdef CONFIG_P25_TX
+        case P25_S_TX_NAC:
+            sniprintf(buf, max_len, "%03X",
+                      (unsigned)p25Tx_nac(last_state.settings.p25TxNac));
+            break;
+        case P25_S_TX_TG:
+            sniprintf(buf, max_len, "%u",
+                      (unsigned)p25Tx_talkgroup(last_state.settings.p25TxTg));
+            break;
+        case P25_S_TX_ID:
+            sniprintf(buf, max_len, "%lu",
+                      (unsigned long)p25Tx_radioId(last_state.settings.p25TxId,
+                                                   last_state.settings.dmrTxId));
+            break;
+        case P25_S_POWER: {
+            uint32_t p = last_state.channel.power;
+            if (p % 1000 == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
+                          (unsigned long)(p % 1000 / 100));
+            break;
+        }
+#endif
+        default:
+            break;
+    }
+    return 0;
+}
+
+void _ui_drawSettingsP25(ui_state_t *ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "P25");
+    if (ui_state->edit_mode
+        && (ui_state->menu_selected == P25_S_NAC
+#ifdef CONFIG_P25_TX
+            || ui_state->menu_selected == P25_S_TX_NAC
+#endif
+           )) {
+        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
+        uint16_t rect_height =
+            (CONFIG_SCREEN_HEIGHT - (layout.top_h + layout.bottom_h)) / 2;
+        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
+                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
+
+        gfx_printLine(1, 4, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.menu_font, TEXT_ALIGN_LEFT,
+                      color_white,
+                      (ui_state->menu_selected == P25_S_NAC) ? "NAC (hex)"
+                                                             : "TX NAC (hex)");
+        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
+        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.input_font,
+                      TEXT_ALIGN_CENTER, color_white, ui_state->new_callsign);
+        return;
+    }
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
+                          _ui_getP25EntryName, _ui_getP25ValueName);
+}
+#endif
+
+#ifdef CONFIG_YSF
+static int _ui_getYsfEntryName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= settings_ysf_num)
+        return -1;
+    sniprintf(buf, max_len, "%s", settings_ysf_items[index]);
+    return 0;
+}
+
+static int _ui_getYsfValueName(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= settings_ysf_num)
+        return -1;
+    switch (index) {
+        case S_YSF_DGID:
+            if (last_state.settings.ysfDgId == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%02u",
+                          (unsigned)last_state.settings.ysfDgId);
+            break;
+#ifdef CONFIG_YSF_TX
+        case S_YSF_TX_DGID:
+            sniprintf(buf, max_len, "%02u",
+                      (unsigned)ysfTx_dgId(last_state.settings.ysfTxDgId));
+            break;
+        case S_YSF_CALLSIGN:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.callsign[0] != '\0'
+                          ? last_state.settings.callsign : "N0CALL");
+            break;
+        case S_YSF_RADIO_ID: {
+            char rid[6];
+            ysfTx_radioId(last_state.settings.ysfRadioId, rid);
+            rid[5] = '\0';
+            sniprintf(buf, max_len, "%s", rid);
+            break;
+        }
+        case S_YSF_POWER: {
+            uint32_t p = last_state.channel.power;
+            if (p % 1000 == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
+                          (unsigned long)(p % 1000 / 100));
+            break;
+        }
+#endif
+        default:
+            break;
+    }
+    return 0;
+}
+
+void _ui_drawSettingsYsf(ui_state_t *ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "YSF");
+#ifdef CONFIG_YSF_TX
+    if (ui_state->edit_mode
+        && (ui_state->menu_selected == S_YSF_CALLSIGN
+            || ui_state->menu_selected == S_YSF_RADIO_ID)) {
+        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
+        uint16_t rect_height =
+            (CONFIG_SCREEN_HEIGHT - (layout.top_h + layout.bottom_h)) / 2;
+        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
+                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
+
+        gfx_printLine(1, 4, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.menu_font, TEXT_ALIGN_LEFT,
+                      color_white,
+                      (ui_state->menu_selected == S_YSF_CALLSIGN) ? "Callsign"
+                                                                  : "Radio ID");
+        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
+        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.input_font,
+                      TEXT_ALIGN_CENTER, color_white, ui_state->new_callsign);
+        return;
+    }
+#endif
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
+                          _ui_getYsfEntryName, _ui_getYsfValueName);
+}
+#endif
+
 void _ui_drawSettingsReset2Defaults(ui_state_t* ui_state)
 {
     (void) ui_state;
@@ -2478,6 +2678,15 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
 #ifdef CONFIG_DMR_TX
     tx = tx || (ch->mode == OPMODE_DMR);
 #endif
+#ifdef CONFIG_NXDN_TX
+    tx = tx || (ch->mode == OPMODE_NXDN);
+#endif
+#ifdef CONFIG_P25_TX
+    tx = tx || (ch->mode == OPMODE_P25);
+#endif
+#ifdef CONFIG_YSF_TX
+    tx = tx || (ch->mode == OPMODE_YSF);
+#endif
     // 4: the width in FM, the timeslot shown in DMR
     bool dmr = (ch->mode == OPMODE_DMR);
     const char *key4 = "width";
@@ -2522,6 +2731,12 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
         case OPMODE_DMR:   mode = "DMR";   break;
 #ifdef CONFIG_NXDN_RX
         case OPMODE_NXDN:  mode = "NXDN";  break;
+#endif
+#ifdef CONFIG_P25
+        case OPMODE_P25:   mode = "P25";   break;
+#endif
+#ifdef CONFIG_YSF
+        case OPMODE_YSF:   mode = "YSF";   break;
 #endif
 #ifdef CONFIG_M17
         case OPMODE_M17:   mode = "M17";   break;
@@ -2695,6 +2910,16 @@ bool _ui_drawMacroMenu(ui_state_t* ui_state)
 #ifdef CONFIG_NXDN_RX
         case OPMODE_NXDN:
             gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "         NXDN");
+            break;
+#endif
+#ifdef CONFIG_P25
+        case OPMODE_P25:
+            gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "          P25");
+            break;
+#endif
+#ifdef CONFIG_YSF
+        case OPMODE_YSF:
+            gfx_print(pos_2, layout.top_font, TEXT_ALIGN_CENTER, color_white, "          YSF");
             break;
 #endif
 #ifdef CONFIG_M17

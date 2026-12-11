@@ -50,8 +50,8 @@ extern "C" {
  * lines ending in LF, starting with "@". The info's "ctl" field lists the
  * modes built in when the radio takes them, and "cmds" counts the ones
  * taken.
- *   @m <F|M|T|D|N>   change mode (FM, M17, TETRA, DMR, NXDN), as the mode
- *                    key would; not while transmitting
+ *   @m <F|M|T|D|N|P|Y> change mode (FM, M17, TETRA, DMR, NXDN, P25, YSF),
+ *                      as the mode key would; not while transmitting
  *   @s <key> <value> change a setting, as the menus would, saved like one
  *                    (keys and ranges: pclink_settings_c62.c)
  *   @g               send the settings packet now
@@ -64,6 +64,13 @@ extern "C" {
  *   @k <keys> [l]    press keys as if by hand, together when joined with
  *                    "+" (side+0), held long with l: 0-9 star hash green
  *                    red up down side p1 p2
+ *   @x <base64>      an AX.25 frame without its FCS (at most 330 bytes),
+ *                    for the APRS mode to transmit (CONFIG_APRS). Counted in
+ *                    "cmds" when queued; the info's "ax" field gives the
+ *                    last one's result (ok, off: the APRS mode is not on,
+ *                    band: frequency outside amateur 2 m / 70 cm bands,
+ *                    full: the queue is, bad: invalid base64 or length) and
+ *                    "axn" how many came
  *
  * Settings payload (PCLINK_SETTINGS): "key=value" fields separated by tabs,
  * every setting built in; when asked for and when they change.
@@ -80,6 +87,10 @@ extern "C" {
  * frame can be told as drawing calls: u16 frame, u8 part, u8 parts, then
  * that part of the frame's display list (core/graphics.h,
  * gfx_displayList()). Again when it changes, every 15 s and on "@v".
+ *
+ * APRS payload (PCLINK_APRS, CONFIG_APRS): u32 sequence number
+ * (aprs_rawNext(), from 1; a gap is frames missed), then the AX.25 frame
+ * received, without its FCS. One packet a frame, as they are decoded.
  */
 
 #define PCLINK_AUDIO 1
@@ -92,6 +103,8 @@ extern "C" {
 #define PCLINK_SCREEN 5
 /** The screen as drawing calls, a frame in parts (pclink_c62.c) */
 #define PCLINK_DRAW 6
+/** An APRS frame received (CONFIG_APRS) */
+#define PCLINK_APRS 7
 #define PCLINK_VERSION 2
 #define PCLINK_RATE 8000
 #define PCLINK_AUDIO_SAMPLES 160
@@ -141,6 +154,14 @@ void pclink_cmdPoll(void);
 
 /** @return how many commands were carried out */
 uint32_t pclink_commandCount(void);
+
+/**
+ * The last "@x" line's result, for the info (CONFIG_APRS).
+ *
+ * @param lines: set to how many "@x" lines came.
+ * @return "ok", "off", "band", "full", "bad", or "" before the first.
+ */
+const char *pclink_aprsTxResult(uint32_t *lines);
 
 /** Start the feeder of the computer's audio to the transmitter */
 void pclink_txInit(void);

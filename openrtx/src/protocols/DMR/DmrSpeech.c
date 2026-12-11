@@ -29,9 +29,9 @@
 #include <zephyr/kernel.h>
 #endif
 
-/* lib/mbelib-neo/README.OpenRTX: its large cache, in memory not cleared at
- * boot, marked empty */
-void mbe_openrtxReset(void);
+/* lib/mbelib-neo/openrtx_alloc.c: one-time PSRAM cache clear, shared DTCM
+ * scratchpad, and shared PSRAM stacks/FIFO (mutually exclusive with P25) */
+void mbe_openrtxInitOnce(void);
 
 #define FRAME_SAMPLES 160  /* 20 ms at 8 kHz */
 #define QUEUE_FRAMES 24    /* 480 ms: four voice bursts */
@@ -83,17 +83,15 @@ static volatile uint8_t recMode = OPMODE_DMR; /* Replay's mode */
 static long long followLast;
 
 /*
- * Playback thread only. In the C62's DTCM, the zero-wait memory beside the
- * core (8 kB of its 16): the synthesis reads these all through each frame,
- * and from PSRAM a frame took 11 ms
+ * Playback thread only. Shared DTCM scratchpad in lib/mbelib-neo/openrtx_alloc.c
+ * (8 kB of the C62's 16 kB zero-wait DTCM; mutually exclusive with P25Speech)
  */
-#if defined(__ZEPHYR__) && defined(PLATFORM_C62)
-#define FAST __attribute__((section(".dtcm_bss")))
-#else
-#define FAST
-#endif
-static mbe_parms curMp FAST, prevMp FAST, prevMpEnhanced FAST;
-static float aout[FRAME_SAMPLES] FAST;
+extern mbe_parms mbeDtcmCur, mbeDtcmPrev, mbeDtcmEnh;
+extern float mbeDtcmAout[FRAME_SAMPLES];
+#define curMp mbeDtcmCur
+#define prevMp mbeDtcmPrev
+#define prevMpEnhanced mbeDtcmEnh
+#define aout mbeDtcmAout
 /* The gain, live and for a saved call's playback */
 struct gainState {
     float peaks[GAIN_PEAKS];
@@ -115,10 +113,10 @@ static volatile uint32_t statDecodeSum; /* Decode times, this period, us */
 static volatile uint32_t statDecodeN;
 
 #ifdef __ZEPHYR__
-static uint8_t threadStack[THREAD_STACK] LARGE __attribute__((aligned(8)));
+extern uint8_t mbeOpenrtxThreadStack[THREAD_STACK];
 /*
  * The stack in internal RAM while the speech runs (DMR or NXDN mode), out
- * of the heap, if it has the room; else the one above, in PSRAM. Its
+ * of the heap, if it has the room; else the shared one in PSRAM. Its
  * deepest path is 25.7 kB (a tone frame and a mute, -fcallgraph-info on
  * mbelib-neo); speech itself takes about 13
  */
@@ -312,7 +310,7 @@ static bool mixAlert(stream_sample_t *out)
 #define WRITER_STACK 2048
 #define WRITER_PRIORITY (K_LOWEST_APPLICATION_THREAD_PRIO - 4)
 
-static stream_sample_t pcmFifo[PCM_FIFO][FRAME_SAMPLES] LARGE;
+extern int16_t mbeOpenrtxPcmFifo[PCM_FIFO * FRAME_SAMPLES];
 static volatile unsigned fifoHead; /* Written by the decoder */
 static volatile unsigned fifoTail; /* Written by the writer */
 
@@ -339,7 +337,8 @@ static bool decodeOne(void)
     uint32_t waited = (uint32_t)getTick() - f.queuedAt;
     if (waited > statDelayMs)
         statDelayMs = waited;
-    stream_sample_t *out = pcmFifo[fifoHead % PCM_FIFO];
+    stream_sample_t *out =
+        &mbeOpenrtxPcmFifo[(fifoHead % PCM_FIFO) * FRAME_SAMPLES];
     decode(&f, out);
 #ifdef CONFIG_REPLAY
     replay_record(recMode, out, FRAME_SAMPLES);
@@ -369,7 +368,8 @@ static void writeSpeaker(void)
             dropFifo = false;
         }
         if (fifoCount() > 0) {
-            memcpy(out, pcmFifo[fifoTail % PCM_FIFO],
+            memcpy(out,
+                   &mbeOpenrtxPcmFifo[(fifoTail % PCM_FIFO) * FRAME_SAMPLES],
                    FRAME_SAMPLES * sizeof(*out));
             __asm__ volatile("" ::: "memory");
             fifoTail++;
@@ -388,45 +388,33 @@ static void writeSpeaker(void)
 }
 
 #ifdef __ZEPHYR__
+extern k_thread_stack_t mbeOpenrtxWriterStack[];
+extern const size_t mbeOpenrtxWriterStackSize;
 static struct k_thread writer;
-Z_KERNEL_STACK_DEFINE_IN(writerStack, WRITER_STACK, LARGE);
-static struct k_sem writerGo, writerDone;
-static bool writerStarted;
 
 static void writerMain(void *a, void *b, void *c)
 {
     (void)a;
     (void)b;
     (void)c;
-    for (;;) {
-        k_sem_take(&writerGo, K_FOREVER);
-        writeSpeaker();
-        k_sem_give(&writerDone);
-    }
+    writeSpeaker();
 }
 
 static void writerInit(void)
 {
-    if (writerStarted)
-        return;
-    k_sem_init(&writerGo, 0, 1);
-    k_sem_init(&writerDone, 0, 1);
-    k_thread_create(&writer, writerStack, K_THREAD_STACK_SIZEOF(writerStack),
-                    writerMain, NULL, NULL, NULL, WRITER_PRIORITY, 0,
-                    K_NO_WAIT);
-    k_thread_name_set(&writer, "dmrspk");
-    writerStarted = true;
 }
 
 static void writerStart(void)
 {
-    k_sem_reset(&writerDone);
-    k_sem_give(&writerGo);
+    k_thread_create(&writer, mbeOpenrtxWriterStack, mbeOpenrtxWriterStackSize,
+                    writerMain, NULL, NULL, NULL, WRITER_PRIORITY, 0,
+                    K_NO_WAIT);
+    k_thread_name_set(&writer, "dmrspk");
 }
 
 static void writerJoin(void)
 {
-    k_sem_take(&writerDone, K_FOREVER);
+    k_thread_join(&writer, K_FOREVER);
 }
 #else
 static pthread_t writerThread;
@@ -539,7 +527,7 @@ void dmrSpeech_start(void)
     flush();
     followSlot = 0xff;
     stopRequest = false;
-    mbe_openrtxReset();
+    mbe_openrtxInitOnce();
 
     pthread_attr_init(&attr);
 #ifdef __ZEPHYR__
@@ -547,11 +535,17 @@ void dmrSpeech_start(void)
     if (sramStack != NULL)
         pthread_attr_setstack(&attr, sramStack, SRAM_STACK);
     else
-        pthread_attr_setstack(&attr, threadStack, THREAD_STACK);
+        pthread_attr_setstack(&attr, mbeOpenrtxThreadStack, THREAD_STACK);
 #else
     pthread_attr_setstacksize(&attr, THREAD_STACK);
 #endif
     running = pthread_create(&thread, &attr, playback, NULL) == 0;
+#ifdef __ZEPHYR__
+    if (!running) {
+        free(sramStack);
+        sramStack = NULL;
+    }
+#endif
 }
 
 void dmrSpeech_stop(void)
@@ -693,6 +687,7 @@ static struct gainState replayGain;
 
 void dmrSpeech_replayStart(void)
 {
+    mbe_openrtxInitOnce();
     mbe_initMbeParms(&replayCur, &replayPrev, &replayEnh);
     memset(&replayGain, 0, sizeof(replayGain));
     replayGain.gain = GAIN_START;

@@ -10,7 +10,7 @@
  * TETRA log's lines.
  *
  * Status fields, all modes:
- *   t   uptime, ms           m    mode: F, D, M (M17), T, N
+ *   t   uptime, ms           m    mode: F, D, M (M17), T, N, P, Y
  *   f   receive frequency    r    RSSI, dBm
  *   ch  channel name         cn   its number within its mode (not in T
  *                                 mode: the cell may have changed)
@@ -23,6 +23,7 @@
  *   alarm, voice, cid (call id), dst, dstn, src, srcn, prio (of dst).
  * D mode: lock, cc, call, slot, g, enc, dst, dstn, src, srcn.
  * N mode: lock, ran, call, g, enc, emg, dst, src.
+ * Y mode: lock, call, dgid, dt, src, dst, up, dn.
  * M17: src, dst (callsigns) while a call is received.
  * sl and dec: the SIG and DEC bars as the radio shows them (S-level 0 to
  * 11, decoding 0 to 255), in T, D and N mode.
@@ -39,8 +40,11 @@
  *   ms), nt (network time hh:mm:ss, then L local or U UTC), sds, sdss,
  *   sdsn, sdsa (the last SDS: text, sender, name, ms ago), flt (filter
  *   chosen), hold, holdn (talkgroup held).
- * D and N mode: se (symbol error, %), inv (polarity inverted), good, bad
+ * D, N, P and Y mode: se (symbol error, %), inv (polarity inverted), good, bad
  *   (bursts or frames).
+ * APRS (CONFIG_APRS): aprs (1 while the APRS mode is on), af (its
+ *   frequency), arx, atx (frames received, sent), ax, axn (the last "@x"
+ *   line's result and how many came, pclink_c62.h).
  * Numbers are decimal; names have tabs and other control characters
  * replaced by spaces.
  */
@@ -68,8 +72,17 @@
 #ifdef CONFIG_NXDN_RX
 #include "protocols/NXDN/NxdnStatus.h"
 #endif
+#ifdef CONFIG_P25
+#include "protocols/P25/P25Status.h"
+#endif
+#ifdef CONFIG_YSF
+#include "protocols/YSF/YsfStatus.h"
+#endif
 #include "pclink_c62.h"
 #include "core/graphics.h"
+#ifdef CONFIG_APRS
+#include "core/aprs.h"
+#endif
 #include "hwconfig.h"
 
 /* The tone as the menus and the FM screen name it (ui_menu.c) */
@@ -143,6 +156,12 @@ static struct dmrStatus dmr __attribute__((section(".psram_section")));
 #endif
 #ifdef CONFIG_NXDN_RX
 static struct nxdnStatus nxdn __attribute__((section(".psram_section")));
+#endif
+#ifdef CONFIG_P25
+static struct p25Status p25 __attribute__((section(".psram_section")));
+#endif
+#ifdef CONFIG_YSF
+static struct ysfStatus ysf __attribute__((section(".psram_section")));
 #endif
 
 void pclink_pushSample(int16_t sample)
@@ -401,8 +420,8 @@ static void infoPacket(long long now)
     field("bat", "%u", state.charge);
 #ifdef C62_PCLINK_CMD
     {
-        static const char letters[] = "?FDMTN";
-        uint8_t modes[8];
+        static const char letters[] = "?FDMTN PY";
+        uint8_t modes[10];
         char ctl[sizeof(modes) + 1];
         uint8_t n = ui_modesBuiltIn(modes, sizeof(modes));
         for (uint8_t i = 0; i < n; i++)
@@ -411,11 +430,23 @@ static void infoPacket(long long now)
         field("ctl", "%s", ctl);
         field("cmds", "%lu", (unsigned long)pclink_commandCount());
         /* Modes the computer's microphone can transmit in */
-#ifdef CONFIG_DMR_TX_VOICE
-        field("txa", "FD");
-#else
-        field("txa", "F");
+        char txa[8];
+        size_t t = 0;
+        txa[t++] = 'F';
+#if defined(CONFIG_DMR_TX) && defined(CONFIG_DMR_TX_VOICE)
+        txa[t++] = 'D';
 #endif
+#if defined(CONFIG_NXDN_TX) && defined(CONFIG_DMR_TX_VOICE)
+        txa[t++] = 'N';
+#endif
+#if defined(CONFIG_P25_TX) && defined(CONFIG_P25_TX_VOICE)
+        txa[t++] = 'P';
+#endif
+#if defined(CONFIG_YSF_TX) && defined(CONFIG_DMR_TX_VOICE)
+        txa[t++] = 'Y';
+#endif
+        txa[t] = '\0';
+        field("txa", "%s", txa);
     }
 #endif
     switch (state.channel.mode) {
@@ -545,9 +576,43 @@ static void infoPacket(long long now)
             field("bad", "%lu", (unsigned long)nxdn.badFrames);
             break;
 #endif
+#ifdef CONFIG_P25
+        case OPMODE_P25:
+            p25_getStatus(&p25);
+            field("se", "%u", p25.symbolError);
+            field("inv", "%d", p25.inverted);
+            field("good", "%lu", (unsigned long)p25.goodFrames);
+            field("bad", "%lu", (unsigned long)p25.badFrames);
+            field("tsbk", "%u", (unsigned)p25.ccQuality);
+            break;
+#endif
+#ifdef CONFIG_YSF
+        case OPMODE_YSF:
+            ysf_getStatus(&ysf);
+            field("se", "%u", ysf.symbolError);
+            field("inv", "%d", ysf.inverted);
+            field("good", "%lu", (unsigned long)ysf.goodFrames);
+            field("bad", "%lu", (unsigned long)ysf.badFrames);
+            break;
+#endif
         default:
             break;
     }
+#ifdef CONFIG_APRS
+    /* Last: a full T mode info drops these, not the cell */
+    field("aprs", "%d", aprs_requested() ? 1 : 0);
+    field("af", "%lu", (unsigned long)aprs_frequency());
+    field("arx", "%lu", (unsigned long)aprs_rxTotal());
+    field("atx", "%lu", (unsigned long)aprs_txTotal());
+#ifdef C62_PCLINK_CMD
+    {
+        uint32_t lines;
+        const char *result = pclink_aprsTxResult(&lines);
+        field("ax", "%s", result);
+        field("axn", "%lu", (unsigned long)lines);
+    }
+#endif
+#endif
     lastInfo = now;
     frame(PCLINK_INFO, statusLen);
 }
@@ -566,7 +631,7 @@ static bool statusPacket(long long now)
 
     uint8_t mode = state.channel.mode;
     rtxStatus_t rtx = rtx_getCurrentStatus();
-    static const char modes[] = "?FDMTN";
+    static const char modes[] = "?FDMTN PY";
     char nameBuf[CPS_STR_SIZE + 1];
     memcpy(nameBuf, state.channel.name, CPS_STR_SIZE);
     nameBuf[CPS_STR_SIZE] = '\0';
@@ -582,6 +647,13 @@ static bool statusPacket(long long now)
             if (!tetraChannelName(freq, nameBuf, sizeof(nameBuf)))
                 nameBuf[0] = '\0';
         }
+    }
+#endif
+#ifdef CONFIG_P25
+    if (mode == OPMODE_P25) {
+        p25_getStatus(&p25);
+        if (p25.tunedHz != 0 && p25.tunedHz != freq)
+            freq = p25.tunedHz;
     }
 #endif
 
@@ -736,6 +808,80 @@ static bool statusPacket(long long now)
                 field("src", "%u", c->call.src);
                 name("srcn", chlist_nxdnName(c->call.src));
             }
+            break;
+        }
+#endif
+#ifdef CONFIG_P25
+        case OPMODE_P25: {
+            const struct p25StatusCall *c = p25_shownCall(&p25, now);
+            bool on = c != NULL && c->active;
+            field("rx", "%d", on);
+            field("lock", "%d", p25.locked);
+            field("sl", "%u", rssiToSlevel(rtx_getRssi()));
+            field("dec", "%u", decLevel(p25.locked, p25.symbolError));
+            if (p25.nacKnown)
+                field("nac", "%03X", (unsigned)(p25.nac & 0x0FFFu));
+            if (p25.sysId != 0)
+                field("sys", "%03X", (unsigned)(p25.sysId & 0x0FFFu));
+            if (p25.rfssId != 0)
+                field("rfss", "%u", (unsigned)p25.rfssId);
+            if (p25.siteId != 0)
+                field("site", "%u", (unsigned)p25.siteId);
+            if (p25.trunked) {
+                if (p25.ccLocked)
+                    field("cch", "1");
+                if (p25.vcHz != 0)
+                    field("fol", "%lu", (unsigned long)p25.vcHz);
+                field("ccq", "%u", (unsigned)p25.ccQuality);
+            }
+            if (p25.heldTg != 0)
+                field("hold", "%u", (unsigned)p25.heldTg);
+            field("call", "%d", on);
+            if (c == NULL)
+                break;
+            field("shw", "1");
+            field("ca", "%lu", (unsigned long)(now - c->start));
+            field("g", "%d", c->call.group);
+            field("enc", "%d", c->call.encrypted);
+            if (c->call.encrypted)
+                field("alg", "%s", p25Status_algName(c->call.algId));
+            field("emg", "%d", c->call.emergency);
+            if (c->call.ids) {
+                if (c->call.group) {
+                    field("dst", "%u", (unsigned)c->call.tgid);
+                    name("dstn", chlist_p25TgName(c->call.tgid, NULL));
+                } else {
+                    field("dst", "%lu", (unsigned long)c->call.dst);
+                    name("dstn", chlist_p25RidName(c->call.dst));
+                }
+                if (c->call.src != 0) {
+                    field("src", "%lu", (unsigned long)c->call.src);
+                    name("srcn", chlist_p25RidName(c->call.src));
+                }
+            }
+            break;
+        }
+#endif
+#ifdef CONFIG_YSF
+        case OPMODE_YSF: {
+            ysf_getStatus(&ysf);
+            const struct ysfStatusCall *c = ysf_shownCall(&ysf, now);
+            bool on = c != NULL && c->active;
+            field("rx", "%d", on);
+            field("lock", "%d", ysf.locked);
+            field("sl", "%u", rssiToSlevel(rtx_getRssi()));
+            field("dec", "%u", decLevel(ysf.locked, ysf.symbolError));
+            field("call", "%d", on);
+            if (c == NULL)
+                break;
+            field("shw", "1");
+            field("ca", "%lu", (unsigned long)(now - c->start));
+            field("dgid", "%u", (unsigned)c->call.dgId);
+            field("dt", "%u", (unsigned)c->call.dt);
+            name("src", c->call.src);
+            name("dst", c->call.dst);
+            name("up", c->call.up);
+            name("dn", c->call.down);
             break;
         }
 #endif
@@ -1075,6 +1221,23 @@ static bool screenPacket(long long now)
     return true;
 }
 
+#ifdef CONFIG_APRS
+static uint32_t aprsSeq; /* The last frame sent */
+
+/** The next APRS frame received, if there is one */
+static bool aprsPacket(void)
+{
+    uint8_t *p = packet + HEADER_SIZE;
+    size_t n = aprs_rawNext(&aprsSeq, p + 4, PACKET_MAX - HEADER_SIZE - 6);
+    if (n == 0)
+        return false;
+    put16(p, (uint16_t)aprsSeq);
+    put16(p + 2, (uint16_t)(aprsSeq >> 16));
+    frame(PCLINK_APRS, 4 + n);
+    return true;
+}
+#endif
+
 size_t pclink_next(uint8_t *buf, size_t len)
 {
     if (wireSent == wireLen) {
@@ -1094,7 +1257,12 @@ size_t pclink_next(uint8_t *buf, size_t len)
              * rtx are not there before the radio runs */
             bool running = state.devStatus == RUNNING;
             bool ready = false;
-            if (running && now - lastCheck >= STATUS_PERIOD_MS) {
+#ifdef CONFIG_APRS
+            /* Ahead of the rest: a frame is sent once, as it comes */
+            if (running)
+                ready = aprsPacket();
+#endif
+            if (!ready && running && now - lastCheck >= STATUS_PERIOD_MS) {
                 lastCheck = now;
                 ready = statusPacket(now);
             }

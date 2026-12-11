@@ -24,6 +24,12 @@
 #include "core/backup.h"
 #include "core/gps.h"
 #include "core/voicePrompts.h"
+#ifdef CONFIG_APRS
+#include "core/aprs.h"
+#endif
+#ifdef CONFIG_SPECTRUM
+#include "core/spectrum.h"
+#endif
 
 #if defined(PLATFORM_TTWRPLUS)
 #include "pmu.h"
@@ -93,6 +99,9 @@ void *ui_threadFunc(void *arg)
                 state.tetraCellHz = cell;
         }
 #endif
+#ifdef CONFIG_APRS
+        aprs_setFrequency(state.settings.aprsFreq);
+#endif
         ui_saveState();                     // Save local state copy
         pthread_mutex_unlock(&state_mutex); // Unlock r/w access to radio state
 
@@ -136,6 +145,37 @@ void *ui_threadFunc(void *arg)
             rtx_cfg.canRxEn = state.settings.m17_can_rx;
             strncpy(rtx_cfg.source_address,      state.settings.callsign, 10);
             strncpy(rtx_cfg.destination_address, state.settings.m17_dest, 10);
+
+#ifdef CONFIG_APRS
+            // APRS has the radio: its own mode and frequency, FM without
+            // tones; state.channel is kept for when it stops. 25 kHz: 2 m
+            // APRS is wide FM (+-3.5 kHz), which narrow would overdrive
+            if(aprs_requested())
+            {
+                rtx_cfg.opMode      = OPMODE_APRS;
+                rtx_cfg.bandwidth   = BW_25;
+                rtx_cfg.rxFrequency = aprs_frequency();
+                rtx_cfg.txFrequency = rtx_cfg.rxFrequency;
+                rtx_cfg.rxToneEn    = 0;
+                rtx_cfg.txToneEn    = 0;
+                rtx_cfg.toneEn      = false;
+                // The UI's menu TX lock is for the PTT, which APRS ignores:
+                // it keys up only for the PC link's frames
+                rtx_cfg.txDisable   = 0;
+            }
+#endif
+#ifdef CONFIG_SPECTRUM
+            // Band scope sweeps through OpMode_FM regardless of the radio's
+            // active mode; state.channel is kept intact for when it closes.
+            if(spectrum_requested())
+            {
+                rtx_cfg.opMode    = OPMODE_FM;
+                rtx_cfg.rxToneEn  = 0;
+                rtx_cfg.txToneEn  = 0;
+                rtx_cfg.toneEn    = false;
+                rtx_cfg.txDisable = 1;
+            }
+#endif
 
             pthread_mutex_unlock(&rtx_mutex);
 

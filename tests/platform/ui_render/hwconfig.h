@@ -47,7 +47,8 @@
 #endif /* HWCONFIG_H */
 
 /* As the C62: the start screen and About logo */
-#define CONFIG_SPLASH_LOGO "S U P E R\n6 2"
+#define CONFIG_SPLASH_LOGO "U L T R A\n6 2"
+#define CONFIG_SPLASH_LINE "RSV"
 
 /* As the C62: the wide battery icon with its charge */
 #define CONFIG_BATTERY_PERCENT_ICON

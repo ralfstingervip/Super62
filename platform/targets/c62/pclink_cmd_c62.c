@@ -40,6 +40,9 @@
 #include "rtx/rtx.h"
 #include "interfaces/keyboard.h"
 #include "pclink_c62.h"
+#ifdef CONFIG_APRS
+#include "core/aprs.h"
+#endif
 
 /* keyboard_c62.c: hold keys as if pressed, for a time */
 extern void kbd_c62_remotePress(uint32_t keys, uint32_t ms);
@@ -120,8 +123,9 @@ static bool pressKeys(char *spec, bool longPress)
 /* Room for the computer's audio while the log sender is busy sending an
  * info packet (~80 ms of it at 115200 baud) */
 #define RX_RING 2048
-/* "@a " and 20 ms of audio in base64 (112); "@s meta " and its 52 */
-#define CMD_LINE_MAX 160
+/* "@a " and 20 ms of audio in base64 (112); "@s meta " and its 52; "@x "
+ * and the longest AX.25 frame (330 bytes) in base64 (443) */
+#define CMD_LINE_MAX 448
 
 static struct k_timer padTimer;
 
@@ -164,10 +168,12 @@ static bool padLow(void)
 static uint8_t rx[RX_RING] __attribute__((section(".psram_section")));
 static volatile uint32_t rxHead;
 static volatile uint32_t rxTail;
+static volatile bool rxOverflow;
 
 static char line[CMD_LINE_MAX];
 static size_t lineLen;
 static bool lineBad;
+static bool lineOverflow;
 static uint32_t commands;
 
 static void drainUart(void)
@@ -195,9 +201,12 @@ static void toGpio(void)
     lowTicks = 0;
     /* A command cut by the press is dropped */
     uint32_t head = rxHead;
-    if (head - rxTail < RX_RING) {
+    uint32_t tail = __atomic_load_n(&rxTail, __ATOMIC_ACQUIRE);
+    if (head - tail < RX_RING) {
         rx[head % RX_RING] = 0;
-        rxHead = head + 1;
+        __atomic_store_n(&rxHead, head + 1, __ATOMIC_RELEASE);
+    } else {
+        __atomic_store_n(&rxOverflow, true, __ATOMIC_RELEASE);
     }
 }
 
@@ -249,9 +258,12 @@ static void padTick(struct k_timer *timer)
         if (lsr & (LSR_FE | LSR_PE))
             ch = 0;
         uint32_t head = rxHead;
-        if (head - rxTail < RX_RING) {
+        uint32_t tail = __atomic_load_n(&rxTail, __ATOMIC_ACQUIRE);
+        if (head - tail < RX_RING) {
             rx[head % RX_RING] = ch;
-            rxHead = head + 1;
+            __atomic_store_n(&rxHead, head + 1, __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&rxOverflow, true, __ATOMIC_RELEASE);
         }
     }
 
@@ -340,6 +352,58 @@ static int base64Value(char c)
 }
 
 /**
+ * Decode RFC 4648 base64 (standard padding or unpadded).
+ * Rejects invalid characters, impossible length (mod 4 == 1), non-zero
+ * trailing padding bits, malformed padding, trailing characters after "=",
+ * or decoded length above cap.
+ * @return the bytes written, or -1 on error.
+ */
+static int base64Decode(const char *text, uint8_t *out, size_t cap)
+{
+    size_t n = 0;
+    size_t chars = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    const char *p = text;
+
+    for (; *p != '\0' && *p != '='; p++) {
+        int v = base64Value(*p);
+        if (v < 0)
+            return -1;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        chars++;
+        if (bits >= 8) {
+            bits -= 8;
+            if (n == cap)
+                return -1;
+            out[n++] = (uint8_t)(acc >> bits);
+        }
+    }
+
+    /* Impossible base64 length (6 leftover bits cannot form a byte) */
+    if (bits == 6)
+        return -1;
+    /* Unused trailing padding bits must be zero */
+    if (bits > 0 && (acc & ((1u << bits) - 1u)) != 0)
+        return -1;
+    /* Padding, if present, must match the quantum and reach end-of-string */
+    if (*p == '=') {
+        size_t need = (chars % 4 == 2) ? 2u : (chars % 4 == 3) ? 1u : 0u;
+        if (need == 0)
+            return -1;
+        for (size_t i = 0; i < need; i++) {
+            if (*p++ != '=')
+                return -1;
+        }
+    }
+    if (*p != '\0')
+        return -1;
+
+    return (int)n;
+}
+
+/**
  * "@a <base64>": 20 ms of the computer's microphone to transmit: i16
  * predictor and u8 step index, then the samples as 4-bit IMA ADPCM, two to a
  * byte, the first in the low nibble.
@@ -347,22 +411,7 @@ static int base64Value(char c)
 static void txAudio(const char *text)
 {
     uint8_t data[96];
-    size_t n = 0;
-    uint32_t acc = 0;
-    int bits = 0;
-    for (const char *p = text; *p != '\0' && *p != '='; p++) {
-        int v = base64Value(*p);
-        if (v < 0)
-            return;
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (n == sizeof(data))
-                return;
-            data[n++] = (uint8_t)(acc >> bits);
-        }
-    }
+    int n = base64Decode(text, data, sizeof(data));
     if (n < 4)
         return;
 
@@ -370,7 +419,7 @@ static void txAudio(const char *text)
     int index = data[2] > 88 ? 88 : data[2];
     int16_t samples[2 * sizeof(data)];
     size_t count = 0;
-    for (size_t i = 3; i < n; i++) {
+    for (int i = 3; i < n; i++) {
         for (int half = 0; half < 2; half++) {
             int code = (data[i] >> (4 * half)) & 15;
             int step = adpcmSteps[index];
@@ -397,13 +446,57 @@ static void txAudio(const char *text)
     pclink_txAudio(samples, count);
 }
 
+#ifdef CONFIG_APRS
+static const char *volatile aprsTxResult = "";
+static volatile uint32_t aprsTxLines;
+
+static void aprsTxRecord(const char *result)
+{
+    /* Publish result before bumping lines so pclink_aprsTxResult() never
+     * pairs a new count with the previous result string. */
+    __atomic_store_n(&aprsTxResult, result, __ATOMIC_RELEASE);
+    __atomic_store_n(&aprsTxLines, aprsTxLines + 1, __ATOMIC_RELEASE);
+}
+
+/**
+ * "@x <base64>": an AX.25 frame without its FCS, queued for the APRS mode
+ * to transmit. The result goes in the info (pclink_aprsTxResult()).
+ */
+static bool aprsTx(const char *text)
+{
+    uint8_t data[AX25_MAX_FRAME];
+    int n = base64Decode(text, data, sizeof(data));
+    const char *res;
+
+    if (!aprs_requested())
+        res = "off";
+    else if (n < 15)
+        res = "bad";
+    else if (!aprs_txAllowed(aprs_frequency()))
+        res = "band";
+    else if (!aprs_txQueue(data, (size_t)n))
+        res = aprs_requested() ? "full" : "off";
+    else
+        res = "ok";
+
+    aprsTxRecord(res);
+    return strcmp(res, "ok") == 0;
+}
+
+const char *pclink_aprsTxResult(uint32_t *lines)
+{
+    *lines = __atomic_load_n(&aprsTxLines, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&aprsTxResult, __ATOMIC_ACQUIRE);
+}
+#endif
+
 static void execute(char *cmd)
 {
-    /* The status's mode letters, by OPMODE_ value */
-    static const char modes[] = "?FDMTN";
+    /* The status's mode letters, by OPMODE_ value (space at 6 = APRS) */
+    static const char modes[] = "?FDMTN PY";
 
     if ((cmd[0] == 'm') && (cmd[1] == ' ') && (cmd[2] != '\0')
-        && (cmd[3] == '\0')) {
+        && (cmd[2] != ' ') && (cmd[3] == '\0')) {
         const char *at = strchr(modes + 1, cmd[2]);
         if (at != NULL && ui_requestMode((uint8_t)(at - modes)))
             commands++;
@@ -439,28 +532,54 @@ static void execute(char *cmd)
     } else if ((cmd[0] == 'g') && (cmd[1] == '\0')) {
         pclink_settingsRequest();
         commands++;
+#ifdef CONFIG_APRS
+    } else if ((cmd[0] == 'x') && (cmd[1] == ' ')) {
+        if (aprsTx(cmd + 2))
+            commands++;
+#endif
     }
 }
 
 void pclink_cmdPoll(void)
 {
-    while (rxTail != rxHead) {
-        uint8_t ch = rx[rxTail % RX_RING];
-        rxTail++;
+    if (__atomic_exchange_n(&rxOverflow, false, __ATOMIC_ACQ_REL)) {
+        uint32_t head = __atomic_load_n(&rxHead, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&rxTail, head, __ATOMIC_RELEASE);
+        lineLen = 0;
+        lineBad = true;
+        lineOverflow = false;
+    }
+
+    for (;;) {
+        uint32_t head = __atomic_load_n(&rxHead, __ATOMIC_ACQUIRE);
+        uint32_t tail = rxTail;
+        if (tail == head)
+            break;
+        uint8_t ch = rx[tail % RX_RING];
+        __atomic_store_n(&rxTail, tail + 1, __ATOMIC_RELEASE);
         if (ch == 0) {
             lineBad = true;
         } else if (ch == '\n' || ch == '\r') {
             line[lineLen] = '\0';
             /* "@" starts a command: noise on the line is not one */
-            if (!lineBad && lineLen > 1 && line[0] == '@'
-                && state.devStatus == RUNNING)
+            if (!lineBad && !lineOverflow && lineLen > 1 && line[0] == '@'
+                && state.devStatus == RUNNING) {
                 execute(line + 1);
+#ifdef CONFIG_APRS
+            } else if (!lineBad && lineOverflow && lineLen >= 3
+                       && line[0] == '@' && line[1] == 'x' && line[2] == ' '
+                       && state.devStatus == RUNNING) {
+                /* Oversized @x line: report "bad" rather than silently dropping */
+                aprsTxRecord(aprs_requested() ? "bad" : "off");
+#endif
+            }
             lineLen = 0;
             lineBad = false;
+            lineOverflow = false;
         } else if (lineLen < CMD_LINE_MAX - 1) {
             line[lineLen++] = (char)ch;
         } else {
-            lineBad = true;
+            lineOverflow = true;
         }
     }
 }

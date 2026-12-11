@@ -32,7 +32,11 @@
 #endif
 
 #ifndef BBDUMP_RING_SIZE
+#if C62_BASEBAND_DUMP_BURST
 #define BBDUMP_RING_SIZE (1024 * 1024) /* PSRAM; a power of two */
+#else
+#define BBDUMP_RING_SIZE (256 * 1024) /* Streaming / remote; power of two */
+#endif
 #endif
 #define BBDUMP_PACKET_SAMPLES 240      /* 5 ms */
 #define BBDUMP_HEADER_SIZE 22

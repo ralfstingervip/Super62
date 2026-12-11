@@ -13,11 +13,20 @@
 #ifdef CONFIG_TETRA
 #include "rtx/OpMode_TETRA.hpp"
 #endif
+#ifdef CONFIG_APRS
+#include "rtx/OpMode_APRS.hpp"
+#endif
 #ifdef CONFIG_DMR_RX
 #include "rtx/OpMode_DMR.hpp"
 #ifdef CONFIG_NXDN_RX
 #include "rtx/OpMode_NXDN.hpp"
 #endif
+#endif
+#ifdef CONFIG_P25
+#include "rtx/OpMode_P25.hpp"
+#endif
+#ifdef CONFIG_YSF
+#include "rtx/OpMode_YSF.hpp"
 #endif
 
 static pthread_mutex_t   *cfgMutex;     // Mutex for incoming config messages
@@ -40,6 +49,15 @@ static OpMode_DMR dmrMode;              // DMR receive mode handler
 #endif
 #ifdef CONFIG_NXDN_RX
 static OpMode_NXDN nxdnMode;            // NXDN receive mode handler
+#endif
+#ifdef CONFIG_APRS
+static OpMode_APRS aprsMode;            // APRS mode handler
+#endif
+#ifdef CONFIG_P25
+static OpMode_P25 p25Mode;              // P25 receive mode handler
+#endif
+#ifdef CONFIG_YSF
+static OpMode_YSF ysfMode;              // YSF receive mode handler
 #endif
 
 
@@ -150,11 +168,12 @@ void rtx_task()
          */
         if(currMode->getID() != rtxStatus.opMode)
         {
-            // Forward opMode change also to radio driver
-            radio_setOpmode(static_cast< enum opmode >(rtxStatus.opMode));
-
             currMode->disable();
             rtxStatus.opStatus = OFF;
+
+            // Forward opMode change to radio driver after the old mode tears
+            // down its hardware state (e.g. Band Scope REG_43/REG_7E restore)
+            radio_setOpmode(static_cast< enum opmode >(rtxStatus.opMode));
 
             switch(rtxStatus.opMode)
             {
@@ -171,6 +190,15 @@ void rtx_task()
                 #endif
                 #ifdef CONFIG_NXDN_RX
                 case OPMODE_NXDN:  currMode = &nxdnMode;  break;
+                #endif
+                #ifdef CONFIG_APRS
+                case OPMODE_APRS:  currMode = &aprsMode;  break;
+                #endif
+                #ifdef CONFIG_P25
+                case OPMODE_P25:   currMode = &p25Mode;   break;
+                #endif
+                #ifdef CONFIG_YSF
+                case OPMODE_YSF:   currMode = &ysfMode;   break;
                 #endif
                 default:   currMode = &noMode;
             }

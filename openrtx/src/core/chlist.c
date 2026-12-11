@@ -16,6 +16,12 @@
 #define DMR_VERSION 2
 #define DMR_SIZE 8
 #define DMR_KEY_SIZE 8
+#define P25_HEADER_SIZE 20
+#define P25_VERSION 1
+#define P25_TG_SIZE 12
+#define P25_RID_SIZE 8
+#define P25_SITE_SIZE 8
+#define P25_CC_SIZE 4
 
 /* The image in use, NULL if none */
 static const uint8_t *img;
@@ -24,6 +30,10 @@ static uint16_t nChannels, nFilters, nIds, nLas, nRanges;
 static uint32_t channelsAt, filtersAt, idsAt, lasAt, rangesAt;
 static const uint8_t *dmrImg; /* The DMR contacts extension, NULL if none */
 static uint16_t nDmr, nDmrKeys;
+static const uint8_t *p25Img; /* The P25X extension, NULL if none */
+static uint16_t nP25Tg, nP25Rid, nP25Sites;
+static uint32_t p25TgsAt, p25RidsAt, p25SitesAt, p25CcsAt, p25StrAt;
+static bool p25HasAllow;
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -89,14 +99,15 @@ static bool formatOk(const char *f)
  *
  * @param ext: where it would start.
  * @param room: bytes readable from ext.
+ * @return extension size in bytes if valid, else 0.
  */
-static void openDmr(const uint8_t *ext, size_t room)
+static uint32_t openDmr(const uint8_t *ext, size_t room)
 {
     dmrImg = NULL;
     nDmr = nDmrKeys = 0;
     if (room < DMR_HEADER_SIZE || memcmp(ext, "DMRC", 4) != 0
         || rd16(ext + 4) != DMR_VERSION)
-        return;
+        return 0;
 
     uint16_t n = rd16(ext + 6);
     uint16_t nk = rd16(ext + 16);
@@ -104,18 +115,110 @@ static void openDmr(const uint8_t *ext, size_t room)
     uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)n * DMR_SIZE
                    + (uint32_t)nk * DMR_KEY_SIZE;
     if (size > room || strAt >= size || ext[size - 1] != '\0')
-        return;
+        return 0;
     if (chlist_crc32(ext + DMR_HEADER_SIZE, size - DMR_HEADER_SIZE)
         != rd32(ext + 12))
-        return;
+        return 0;
     for (unsigned i = 0; i < n; i++) {
         if (!strOk(strAt, size, rd32(ext + DMR_HEADER_SIZE + i * DMR_SIZE + 4)))
-            return;
+            return 0;
     }
 
     dmrImg = ext;
     nDmr = n;
     nDmrKeys = nk;
+    return size;
+}
+
+/**
+ * Use the optional "P25X" extension block, if a valid one is present.
+ *
+ * @param ext: where it would start (4-byte aligned).
+ * @param room: bytes readable from ext.
+ */
+static void openP25(const uint8_t *ext, size_t room)
+{
+    p25Img = NULL;
+    nP25Tg = nP25Rid = nP25Sites = 0;
+    p25TgsAt = p25RidsAt = p25SitesAt = p25CcsAt = p25StrAt = 0;
+    p25HasAllow = false;
+
+    if (room < P25_HEADER_SIZE || memcmp(ext, "P25X", 4) != 0
+        || rd16(ext + 4) != P25_VERSION)
+        return;
+
+    uint16_t ntg = rd16(ext + 6);
+    uint32_t size = rd32(ext + 8);
+    uint32_t crc = rd32(ext + 12);
+    uint16_t nrid = rd16(ext + 16);
+    uint16_t nsite = rd16(ext + 18);
+    if (nsite > 255u)
+        return;
+
+    uint32_t tgsAt = P25_HEADER_SIZE;
+    uint32_t ridsAt = tgsAt + (uint32_t)ntg * P25_TG_SIZE;
+    uint32_t sitesAt = ridsAt + (uint32_t)nrid * P25_RID_SIZE;
+    uint32_t ccsAt = sitesAt + (uint32_t)nsite * P25_SITE_SIZE;
+    if (size > room || size <= P25_HEADER_SIZE || ccsAt > size)
+        return;
+    if (chlist_crc32(ext + P25_HEADER_SIZE, size - P25_HEADER_SIZE) != crc)
+        return;
+
+    uint32_t totalCcs = 0;
+    for (unsigned i = 0; i < nsite; i++) {
+        const uint8_t *s = ext + sitesAt + i * P25_SITE_SIZE;
+        uint32_t endCc = (uint32_t)rd16(s + 4) + (uint32_t)s[6];
+        if (endCc > totalCcs)
+            totalCcs = endCc;
+    }
+    if (totalCcs > (size - ccsAt) / P25_CC_SIZE)
+        return;
+
+    uint32_t strAt = ccsAt + totalCcs * P25_CC_SIZE;
+    if (strAt >= size || ext[size - 1] != '\0')
+        return;
+
+    bool hasAllow = false;
+    uint16_t prevTg = 0;
+    for (unsigned i = 0; i < ntg; i++) {
+        const uint8_t *r = ext + tgsAt + i * P25_TG_SIZE;
+        uint16_t tgid = rd16(r);
+        if (i > 0 && tgid <= prevTg)
+            return;
+        prevTg = tgid;
+        if (!strOk(strAt, size, rd32(r + 4)))
+            return;
+        if (r[2] & CHLIST_P25_ALLOW)
+            hasAllow = true;
+    }
+
+    uint32_t prevRid = 0;
+    for (unsigned i = 0; i < nrid; i++) {
+        const uint8_t *r = ext + ridsAt + i * P25_RID_SIZE;
+        uint32_t rid = rd32(r);
+        if (i > 0 && rid <= prevRid)
+            return;
+        prevRid = rid;
+        if (!strOk(strAt, size, rd32(r + 4)))
+            return;
+    }
+
+    for (unsigned i = 0; i < nsite; i++) {
+        const uint8_t *s = ext + sitesAt + i * P25_SITE_SIZE;
+        if (!strOk(strAt, size, rd32(s)))
+            return;
+    }
+
+    p25Img = ext;
+    nP25Tg = ntg;
+    nP25Rid = nrid;
+    nP25Sites = nsite;
+    p25TgsAt = tgsAt;
+    p25RidsAt = ridsAt;
+    p25SitesAt = sitesAt;
+    p25CcsAt = ccsAt;
+    p25StrAt = strAt;
+    p25HasAllow = hasAllow;
 }
 
 int chlist_open(const void *image, size_t maxSize)
@@ -187,8 +290,13 @@ int chlist_open(const void *image, size_t maxSize)
     img = p;
 
     uint32_t extAt = (size + 3u) & ~3u;
+    if (extAt < maxSize) {
+        uint32_t dmrSize = openDmr(p + extAt, maxSize - extAt);
+        if (dmrSize > 0)
+            extAt += (dmrSize + 3u) & ~3u;
+    }
     if (extAt < maxSize)
-        openDmr(p + extAt, maxSize - extAt);
+        openP25(p + extAt, maxSize - extAt);
 
     return 0;
 }
@@ -199,6 +307,10 @@ void chlist_close(void)
     nChannels = nFilters = nIds = nLas = nRanges = 0;
     dmrImg = NULL;
     nDmr = nDmrKeys = 0;
+    p25Img = NULL;
+    nP25Tg = nP25Rid = nP25Sites = 0;
+    p25TgsAt = p25RidsAt = p25SitesAt = p25CcsAt = p25StrAt = 0;
+    p25HasAllow = false;
 }
 
 bool chlist_valid(void)
@@ -251,6 +363,7 @@ bool chlist_channel(size_t i, struct chlistChannel *out)
     out->rxTone = r[15];
     out->txTone = r[16];
     out->toneFlags = r[17]; /* 0 in images from before DCS */
+    out->reserved = r[18];  /* P25 site index (0xFF = none), 0 on others */
     return true;
 }
 
@@ -362,4 +475,122 @@ const char *chlist_dmrName(uint32_t id)
 const char *chlist_nxdnName(uint32_t id)
 {
     return nameOf((id & 0xffff) | CHLIST_NXDN_NAME);
+}
+
+static const uint8_t *findP25Tg(uint16_t tgid)
+{
+    if (p25Img == NULL || nP25Tg == 0)
+        return NULL;
+
+    size_t lo = 0;
+    size_t hi = nP25Tg;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const uint8_t *r = p25Img + p25TgsAt + mid * P25_TG_SIZE;
+        uint16_t cur = rd16(r);
+        if (cur == tgid)
+            return r;
+        if (cur < tgid)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return NULL;
+}
+
+const char *chlist_p25TgName(uint16_t tgid, uint8_t *flags)
+{
+    const uint8_t *r = findP25Tg(tgid);
+    if (r == NULL) {
+        if (flags != NULL)
+            *flags = 0;
+        return NULL;
+    }
+    if (flags != NULL)
+        *flags = r[2];
+    return (const char *)p25Img + p25StrAt + rd32(r + 4);
+}
+
+const char *chlist_p25RidName(uint32_t rid)
+{
+    if (p25Img == NULL || nP25Rid == 0)
+        return NULL;
+
+    size_t lo = 0;
+    size_t hi = nP25Rid;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const uint8_t *r = p25Img + p25RidsAt + mid * P25_RID_SIZE;
+        uint32_t cur = rd32(r);
+        if (cur == rid)
+            return (const char *)p25Img + p25StrAt + rd32(r + 4);
+        if (cur < rid)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return NULL;
+}
+
+bool chlist_p25TgBlocked(uint16_t tgid)
+{
+    const uint8_t *r = findP25Tg(tgid);
+    return r != NULL && (r[2] & CHLIST_P25_BLOCK) != 0;
+}
+
+bool chlist_p25TgHasAllow(void)
+{
+    return p25HasAllow;
+}
+
+bool chlist_p25TgAllowed(uint16_t tgid, uint8_t *prio)
+{
+    const uint8_t *r = findP25Tg(tgid);
+    if (r != NULL && (r[2] & CHLIST_P25_BLOCK) != 0)
+        return false;
+    if (p25HasAllow) {
+        if (r == NULL || (r[2] & CHLIST_P25_ALLOW) == 0)
+            return false;
+        if (prio != NULL)
+            *prio = r[3];
+        return true;
+    }
+    if (prio != NULL)
+        *prio = (r != NULL) ? r[3] : 0;
+    return true;
+}
+
+size_t chlist_p25SiteCcs(uint8_t siteIdx, uint32_t *outHz, size_t max)
+{
+    if (p25Img == NULL || siteIdx >= nP25Sites)
+        return 0;
+
+    const uint8_t *s = p25Img + p25SitesAt + (size_t)siteIdx * P25_SITE_SIZE;
+    uint16_t firstCc = rd16(s + 4);
+    uint8_t nCc = s[6];
+    if (outHz == NULL)
+        return nCc;
+
+    size_t n = (nCc < max) ? nCc : max;
+    for (size_t i = 0; i < n; i++)
+        outHz[i] = rd32(p25Img + p25CcsAt + (firstCc + i) * P25_CC_SIZE);
+    return n;
+}
+
+size_t chlist_p25SiteCcsForFreq(uint32_t freqHz, uint32_t *outHz, size_t max)
+{
+    if (p25Img == NULL || freqHz == 0)
+        return 0;
+
+    for (unsigned s = 0; s < nP25Sites; s++) {
+        const uint8_t *rec = p25Img + p25SitesAt + s * P25_SITE_SIZE;
+        uint16_t firstCc = rd16(rec + 4);
+        uint8_t nCc = rec[6];
+        for (unsigned j = 0; j < nCc; j++) {
+            uint32_t hz = rd32(p25Img + p25CcsAt + (firstCc + j) * P25_CC_SIZE);
+            if (hz == freqHz)
+                return chlist_p25SiteCcs((uint8_t)s, outHz, max);
+        }
+    }
+    return 0;
 }

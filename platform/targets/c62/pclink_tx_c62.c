@@ -101,8 +101,20 @@ bool pclink_remotePtt(void)
     /* The modes that send the computer's speech; the others would send the
      * radio's own microphone */
     uint8_t mode = state.channel.mode;
-#ifdef CONFIG_DMR_TX_VOICE
+#if defined(CONFIG_DMR_TX) && defined(CONFIG_DMR_TX_VOICE)
     if (mode == OPMODE_DMR)
+        return true;
+#endif
+#if defined(CONFIG_NXDN_TX) && defined(CONFIG_DMR_TX_VOICE)
+    if (mode == OPMODE_NXDN)
+        return true;
+#endif
+#if defined(CONFIG_P25_TX) && defined(CONFIG_P25_TX_VOICE)
+    if (mode == OPMODE_P25)
+        return true;
+#endif
+#if defined(CONFIG_YSF_TX) && defined(CONFIG_DMR_TX_VOICE)
+    if (mode == OPMODE_YSF)
         return true;
 #endif
     return mode == OPMODE_FM;

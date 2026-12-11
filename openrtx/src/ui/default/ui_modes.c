@@ -18,7 +18,8 @@
 #include "ui/utils.h"
 #include "ui/ui_strings.h"
 
-#if defined(CONFIG_UI_FM_SCREEN) || defined(CONFIG_DMR_RX)
+#if defined(CONFIG_UI_FM_SCREEN) || defined(CONFIG_DMR_RX) \
+    || defined(CONFIG_P25) || defined(CONFIG_YSF)
 
 #include "core/utils.h"
 #include "interfaces/delays.h"
@@ -34,11 +35,14 @@
 #ifdef CONFIG_SPECTRUM
 #include "core/spectrum.h"
 #endif
-#ifdef CONFIG_DMR_RX
-#include "protocols/DMR/DmrStatus.h"
+#ifdef CONFIG_APRS
+#include "core/aprs.h"
+#endif
 #ifdef CONFIG_CHLIST
 #include "core/chlist.h"
 #endif
+#ifdef CONFIG_DMR_RX
+#include "protocols/DMR/DmrStatus.h"
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrTx.h"
 #endif
@@ -47,6 +51,18 @@
 #endif
 #ifdef CONFIG_NXDN_RX
 #include "protocols/NXDN/NxdnStatus.h"
+#endif
+#endif
+#ifdef CONFIG_P25
+#include "protocols/P25/P25Status.h"
+#ifdef CONFIG_P25_TX
+#include "protocols/P25/P25Tx.h"
+#endif
+#endif
+#ifdef CONFIG_YSF
+#include "protocols/YSF/YsfStatus.h"
+#ifdef CONFIG_YSF_TX
+#include "protocols/YSF/YsfTx.h"
 #endif
 #endif
 #ifdef UI_CALL_HISTORY
@@ -190,11 +206,12 @@ static void _ui_mdPieces(point_t pos, fontSize_t font, const struct mdPiece *p,
     }
 }
 
-#if defined(CONFIG_DMR_RX) || defined(CONFIG_NXDN_RX)
+#if defined(CONFIG_DMR_RX) || defined(CONFIG_NXDN_RX) \
+    || defined(CONFIG_P25) || defined(CONFIG_YSF)
 /**
- * The DMR and NXDN "last heard" line, too wide for the screen (a long
- * name): "ago" goes first, then the mode, then the colour code or RAN; the
- * caller stays.
+ * The DMR, NXDN, P25 and YSF "last heard" line, too wide for the screen
+ * (a long name): "ago" goes first, then the mode, then the colour code,
+ * RAN, NAC or DG-ID; the caller stays.
  *
  * @return the pieces left.
  */
@@ -219,7 +236,9 @@ static size_t _ui_mdFitHeard(struct mdPiece *p, size_t n)
             n--;
         } else if (step == 2 && n > 1
                    && (strncmp(p[n - 1].text, "CC", 2) == 0
-                       || strncmp(p[n - 1].text, "RAN", 3) == 0)) {
+                       || strncmp(p[n - 1].text, "RAN", 3) == 0
+                       || strncmp(p[n - 1].text, "NAC", 3) == 0
+                       || strncmp(p[n - 1].text, "DG", 2) == 0)) {
             n--;
         }
     }
@@ -422,6 +441,21 @@ static void _ui_mdLines(point_t *big, point_t *small)
     small->y -= 3;
 #endif
 }
+
+#if defined(CONFIG_DMR_RX) || defined(CONFIG_APRS) \
+    || defined(CONFIG_P25) || defined(CONFIG_YSF)
+/** How long ago, short: 12s, 4m, 2h */
+static void _ui_mdAge(char *buf, size_t len, long long ms)
+{
+    long long s = ms / 1000;
+    if (s < 60)
+        snprintf(buf, len, "%llds", s);
+    else if (s < 3600)
+        snprintf(buf, len, "%lldm", s / 60);
+    else
+        snprintf(buf, len, "%lldh", s / 3600);
+}
+#endif
 
 #ifdef CONFIG_UI_FM_SCREEN
 
@@ -784,6 +818,24 @@ void _ui_drawFastCopy(ui_state_t *ui_state)
 
 #endif
 
+#if defined(CONFIG_SPECTRUM) || defined(CONFIG_APRS)
+/** A frequency being typed (ui.c): the digits so far, _ for the rest */
+static void _ui_freqTyped(char *buf, const ui_state_t *ui)
+{
+    uint32_t place = 100000000; /* First digit typed: 100 MHz */
+    uint8_t n = 0;
+
+    for (uint8_t i = 1; i <= FREQ_DIGITS; i++, place /= 10) {
+        if (i == 4)
+            buf[n++] = '.';
+        buf[n++] = (i <= ui->input_position) ?
+                       (char)('0' + ui->new_rx_frequency / place % 10) :
+                       '_';
+    }
+    buf[n] = '\0';
+}
+#endif
+
 #ifdef CONFIG_SPECTRUM
 /* Distance between the points of the spectrum view at each zoom, Hz: the
  * view is SPECTRUM_BINS of them wide */
@@ -944,6 +996,11 @@ void _ui_drawSpectrum(ui_state_t *ui_state)
     spectrum_get(&s);
     gfx_clearScreen();
 
+    rssi_t sql = -127 + (last_state.settings.sqlLevel * 66) / 15;
+    bool rxTone = (last_state.channel.mode == OPMODE_FM)
+               && (last_state.channel.fm.rxToneEn != 0);
+    bool silent = !rxTone && (sql <= SPECTRUM_SQL_FLOOR_DBM);
+
     /* The cursor, and what the radio hears there */
     _ui_mdFreq(freq, sizeof(freq), ui_state->spec_cursor);
     point_t pos = { 1, 8 };
@@ -951,15 +1008,20 @@ void _ui_drawSpectrum(ui_state_t *ui_state)
     pos.x = 0;
     gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, mdMuted, "%d dBm",
               (int)last_state.rssi);
-    /* The sweep waits: something heard at the cursor */
+    /* The sweep waits: something heard at the cursor, else squelch state */
     if (spectrum_listening())
         gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, mdVoice, "RX");
+    else if (silent)
+        gfx_print(pos, FONT_SIZE_5PT, TEXT_ALIGN_CENTER, mdWarn, "SQ%u MUTE",
+                  last_state.settings.sqlLevel);
+    else
+        gfx_print(pos, FONT_SIZE_5PT, TEXT_ALIGN_CENTER, mdMuted, "SQ%u",
+                  last_state.settings.sqlLevel);
 
     /* The graph, two pixels a point */
     const uint16_t top = 10, bottom = 50, wfTop = 56;
     const uint16_t barW = CONFIG_SCREEN_WIDTH / SPECTRUM_BINS;
     const uint16_t left = (CONFIG_SCREEN_WIDTH - barW * SPECTRUM_BINS) / 2;
-    rssi_t sql = -127 + (last_state.settings.sqlLevel * 66) / 15;
     bool current = (s.count > 0) && (s.center == ui_state->spec_center)
                 && (s.step == step);
 
@@ -992,6 +1054,7 @@ void _ui_drawSpectrum(ui_state_t *ui_state)
     /* The graph, from a little under the noise floor to the top */
     int32_t lo4 = (specFloor / 16 - SPEC_BASE) * 4;
     int32_t span4 = specTop / 4 - lo4;
+    rssi_t barSql = silent ? SPECTRUM_SQL_FLOOR_DBM : sql;
     for (int i = 0; bars && i < SPECTRUM_BINS; i++) {
         int32_t x = i + shift;
         if (x < 0 || x >= SPECTRUM_BINS)
@@ -1004,7 +1067,7 @@ void _ui_drawSpectrum(ui_state_t *ui_state)
         uint16_t h = (uint16_t)(d * (bottom - top) / span4);
         if (h == 0)
             continue;
-        color_t c = (specBar[i] / 4 > sql) ? mdVoice : mdGroup;
+        color_t c = (specBar[i] / 4 > barSql) ? mdVoice : mdGroup;
         point_t bar = { (uint16_t)(left + barW * x), (uint16_t)(bottom - h) };
         gfx_drawRect(bar, barW, h, c, true);
     }
@@ -1097,24 +1160,13 @@ static int _ui_specItem(char *buf, uint8_t len, uint8_t index)
 static int _ui_specValue(char *buf, uint8_t len, uint8_t index)
 {
     const ui_state_t *ui = specUi;
-    uint32_t place = 100000000; /* First digit typed: 100 MHz */
-    uint8_t n = 0;
 
     switch (index) {
         case 0:
-            if (!ui->edit_mode || ui->menu_selected != 0) {
+            if (!ui->edit_mode || ui->menu_selected != 0)
                 _ui_mdFreq(buf, len, ui->spec_center);
-                return 0;
-            }
-            /* Being typed: the digits so far, _ for the rest */
-            for (uint8_t i = 1; i <= FREQ_DIGITS; i++, place /= 10) {
-                if (i == 4)
-                    buf[n++] = '.';
-                buf[n++] = (i <= ui->input_position) ?
-                               (char)('0' + ui->new_rx_frequency / place % 10) :
-                               '_';
-            }
-            buf[n] = '\0';
+            else
+                _ui_freqTyped(buf, ui);
             return 0;
         case 1:
             _ui_specHz(buf, len,
@@ -1124,8 +1176,7 @@ static int _ui_specValue(char *buf, uint8_t len, uint8_t index)
             _ui_specHz(buf, len, freq_steps[ui->spec_step_index]);
             return 0;
         case 3:
-            snprintf(buf, len, "%s",
-                     (last_state.channel.mode == OPMODE_FM) ? "" : "FM only");
+            buf[0] = '\0';
             return 0;
     }
     return -1;
@@ -1139,6 +1190,207 @@ void _ui_drawSpectrumMenu(ui_state_t *ui_state)
               "Band scope");
     _ui_drawMenuListValue(ui_state, ui_state->menu_selected, _ui_specItem,
                           _ui_specValue);
+}
+#endif
+
+#ifdef CONFIG_APRS
+/* Menu > APRS: the frequency (a preset, or typed), then Start */
+static const char *aprsItems[] = { "Preset", "Custom", "Start" };
+static const ui_state_t *aprsUi; /* Set by _ui_drawAprsMenu() */
+
+/* By aprs_type_t */
+static const char *aprsTypes[] = { "Other",  "Pos",  "Status", "Msg",
+                                   "Object", "Item", "Mic-E" };
+
+int _ui_aprsPreset(void)
+{
+    for (int i = 0; i < aprs_nPresets; i++)
+        if (aprs_presets[i].freq == aprs_frequency())
+            return i;
+    return -1;
+}
+
+static int _ui_aprsItem(char *buf, uint8_t len, uint8_t index)
+{
+    if (index >= 3)
+        return -1;
+    snprintf(buf, len, "%s", aprsItems[index]);
+    return 0;
+}
+
+static int _ui_aprsValue(char *buf, uint8_t len, uint8_t index)
+{
+    int p = _ui_aprsPreset();
+
+    switch (index) {
+        case 0:
+            /* The preset's name; its MHz are on the next row */
+            snprintf(buf, len, "%s", (p < 0) ? "Custom" : aprs_presets[p].name);
+            return 0;
+        case 1:
+            if (aprsUi->edit_mode && aprsUi->menu_selected == 1)
+                _ui_freqTyped(buf, aprsUi);
+            else
+                _ui_mdFreq(buf, len, aprs_frequency());
+            return 0;
+        case 2:
+            buf[0] = '\0';
+            return 0;
+    }
+    return -1;
+}
+
+void _ui_drawAprsMenu(ui_state_t *ui_state)
+{
+    aprsUi = ui_state;
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
+              "APRS");
+    _ui_drawMenuListValue(ui_state, ui_state->menu_selected, _ui_aprsItem,
+                          _ui_aprsValue);
+}
+
+/* Heard list rows: the callsign, then how long ago and what it sent */
+static int _ui_aprsCall(char *buf, uint8_t len, uint8_t index)
+{
+    aprs_station_t st;
+    if (!aprs_heardGet(index, &st))
+        return -1;
+    snprintf(buf, len, "%s", st.call);
+    return 0;
+}
+
+static int _ui_aprsAgeType(char *buf, uint8_t len, uint8_t index)
+{
+    aprs_station_t st;
+    char age[8];
+    if (!aprs_heardGet(index, &st))
+        return -1;
+    _ui_mdAge(age, sizeof(age), (uint32_t)getTick() - st.lastHeard);
+    snprintf(buf, len, "%s %s", age,
+             (st.info.type <= APRS_MICE) ? aprsTypes[st.info.type] : "?");
+    return 0;
+}
+
+/* Redrawn with every status event (10 a second): new frames and the ages */
+void _ui_drawAprsList(ui_state_t *ui_state)
+{
+    char freq[16];
+    uint32_t txTotal = aprs_txTotal();
+
+    _ui_mdFreq(freq, sizeof(freq), aprs_frequency());
+    gfx_clearScreen();
+    if (aprs_txActive()) {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, mdTx,
+                  "%s  TX", freq);
+    } else if (txTotal > 0) {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "%s r%lu t%lu", freq,
+                  (unsigned long)aprs_rxTotal(), (unsigned long)txTotal);
+    } else {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "%s  rx %lu", freq,
+                  (unsigned long)aprs_rxTotal());
+    }
+    if (aprs_heardCount() == 0) {
+        uint8_t peak, rms;
+        aprs_getAfLevel(&peak, &rms);
+        gfx_print(layout.line2_pos, layout.menu_font, TEXT_ALIGN_CENTER,
+                  color_white, "Listening...");
+        /* Receive audio, % of full scale: peak 100 is clipping */
+        gfx_print(layout.line3_pos, layout.menu_font, TEXT_ALIGN_CENTER,
+                  color_white, "AF %u%% pk %u%%", rms, peak);
+    } else
+        _ui_drawMenuListValue(ui_state, ui_state->menu_selected, _ui_aprsCall,
+                              _ui_aprsAgeType);
+}
+
+/** Micro-degrees as degrees with 4 decimals */
+static void _ui_aprsDeg(char *buf, size_t len, int32_t udeg)
+{
+    uint32_t a = (udeg < 0) ? 0u - (uint32_t)udeg : (uint32_t)udeg;
+    snprintf(buf, len, "%s%lu.%04lu", (udeg < 0) ? "-" : "",
+             (unsigned long)(a / 1000000), (unsigned long)(a % 1000000 / 100));
+}
+
+/** Advance buffer offset n by snprintf return r, clamped to cap - 1 */
+static size_t _ui_aprsAdvance(size_t n, int r, size_t cap)
+{
+    if (r <= 0)
+        return n;
+    size_t add = (size_t)r;
+    if (add >= cap - n)
+        return cap - 1;
+    return n + add;
+}
+
+/** One station: path, position, symbol, text and the raw frame, scrolled */
+void _ui_drawAprsDetail(ui_state_t *ui_state)
+{
+    aprs_station_t st;
+    bool found = false;
+    char text[512], lat[16], lon[16];
+    size_t n = 0;
+
+    for (uint8_t i = 0; !found && aprs_heardGet(i, &st); i++)
+        found = (strcmp(st.call, ui_state->aprs_call) == 0);
+
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
+              "%s", ui_state->aprs_call);
+    if (!found)
+        return;
+
+    text[0] = '\0';
+    /* TNC2 is SRC>DST,DIGI,...:info: the path is between > and : */
+    const char *path = strchr(st.tnc2, '>');
+    const char *end = path ? strchr(path, ':') : NULL;
+    if (path && end) {
+        int r = snprintf(text + n, sizeof(text) - n, "Path %.*s\n",
+                         (int)(end - path - 1), path + 1);
+        n = _ui_aprsAdvance(n, r, sizeof(text));
+    }
+    if (st.info.hasPos) {
+        _ui_aprsDeg(lat, sizeof(lat), st.info.lat);
+        _ui_aprsDeg(lon, sizeof(lon), st.info.lon);
+        int r = snprintf(text + n, sizeof(text) - n, "Pos %s %s\n", lat, lon);
+        n = _ui_aprsAdvance(n, r, sizeof(text));
+    }
+    {
+        int r = snprintf(
+            text + n, sizeof(text) - n, "%s  sym %c%c\n",
+            (st.info.type <= APRS_MICE) ? aprsTypes[st.info.type] : "?",
+            st.info.symTable ? st.info.symTable : ' ',
+            st.info.symCode ? st.info.symCode : ' ');
+        n = _ui_aprsAdvance(n, r, sizeof(text));
+    }
+    if (st.info.name[0] != '\0') {
+        int r = snprintf(text + n, sizeof(text) - n, "%s\n", st.info.name);
+        n = _ui_aprsAdvance(n, r, sizeof(text));
+    }
+    if (st.info.text[0] != '\0') {
+        int r = snprintf(text + n, sizeof(text) - n, "%s\n", st.info.text);
+        n = _ui_aprsAdvance(n, r, sizeof(text));
+    }
+    snprintf(text + n, sizeof(text) - n, "\n%s", st.tnc2);
+
+    /* Scrolled by whole lines, no further than the last one */
+    fontSize_t font = layout.message_font;
+    uint16_t maxX = CONFIG_SCREEN_WIDTH - layout.horizontal_pad;
+    int16_t clipTop = layout.top_h + 2;
+    int16_t lineH = gfx_measureText(font, "", 0, maxX, SIZE_MAX);
+    int16_t over = gfx_measureText(font, text, layout.horizontal_pad, maxX,
+                                   SIZE_MAX)
+                 - (CONFIG_SCREEN_HEIGHT - clipTop);
+    int16_t maxScroll = (over > 0) ? (over + lineH - 1) / lineH : 0;
+    if (ui_state->aprs_scroll > maxScroll)
+        ui_state->aprs_scroll = maxScroll;
+
+    point_t pos = { layout.horizontal_pad,
+                    clipTop + gfx_getFontHeight(font)
+                        - ui_state->aprs_scroll * lineH };
+    gfx_printBufferClipped(pos, font, TEXT_ALIGN_LEFT, color_white, text, maxX,
+                           clipTop, CONFIG_SCREEN_HEIGHT - 1);
 }
 #endif
 
@@ -1258,26 +1510,16 @@ void _ui_drawReplay(void)
 
 #endif /* CONFIG_UI_FM_SCREEN */
 
-#ifdef CONFIG_DMR_RX
-
-/** Length of a time as m:ss, or "now" */
+#if defined(CONFIG_DMR_RX) || defined(CONFIG_P25) || defined(CONFIG_YSF)
+/** Length of a time as m:ss */
 static void _ui_mdDuration(char *buf, size_t len, long long ms)
 {
     long long s = ms / 1000;
     snprintf(buf, len, "%lld:%02lld", s / 60, s % 60);
 }
+#endif
 
-/** How long ago, short: 12s, 4m, 2h */
-static void _ui_mdAge(char *buf, size_t len, long long ms)
-{
-    long long s = ms / 1000;
-    if (s < 60)
-        snprintf(buf, len, "%llds", s);
-    else if (s < 3600)
-        snprintf(buf, len, "%lldm", s / 60);
-    else
-        snprintf(buf, len, "%lldh", s / 3600);
-}
+#ifdef CONFIG_DMR_RX
 
 /**
  * A DMR ID or talkgroup as shown: its name from the channel list's DMR
@@ -1977,7 +2219,706 @@ void _ui_drawDmrRecent(ui_state_t *ui_state)
 
 #endif /* CONFIG_DMR_RX */
 
-#endif /* CONFIG_UI_FM_SCREEN || CONFIG_DMR_RX */
+#ifdef CONFIG_P25
+
+/** Format a P25 call destination (TG alias/number or unit ID) */
+static void _ui_p25CallDst(char *buf, size_t len, const struct p25Call *c)
+{
+    const char *name = NULL;
+
+    if (!c->ids) {
+        snprintf(buf, len, "Voice");
+        return;
+    }
+    if (c->group) {
+#ifdef CONFIG_CHLIST
+        name = chlist_p25TgName(c->tgid, NULL);
+#endif
+        if (name != NULL)
+            snprintf(buf, len, "%s", name);
+        else
+            snprintf(buf, len, "TG %u", (unsigned)c->tgid);
+    } else {
+#ifdef CONFIG_CHLIST
+        name = chlist_p25RidName(c->dst);
+#endif
+        if (name != NULL)
+            snprintf(buf, len, "%s", name);
+        else
+            snprintf(buf, len, "To %lu", (unsigned long)c->dst);
+    }
+}
+
+/** Format a P25 source radio ID (alias from P25X or numeric ID) */
+static void _ui_p25Src(char *buf, size_t len, uint32_t rid)
+{
+    const char *name = NULL;
+#ifdef CONFIG_CHLIST
+    name = chlist_p25RidName(rid);
+#endif
+    if (name != NULL)
+        snprintf(buf, len, "%s", name);
+    else
+        snprintf(buf, len, "ID %lu", (unsigned long)rid);
+}
+
+/** P25 meter: SIG (S-level) and DEC (symbol error quality), traffic light */
+static void _ui_drawP25Meter(const struct p25Status *ps)
+{
+    unsigned slevel = rssiToSlevel(last_state.rssi);
+    unsigned quality = 0;
+
+    if (ps->locked && ps->symbolError < 40u)
+        quality = (ps->symbolError <= 12u)
+                      ? 255u
+                      : (40u - ps->symbolError) * 255u / 28u;
+    _ui_mdMeter("SIG", slevel, 11, _ui_mdTraffic(slevel, 7, 4), 0, "DEC",
+                quality, 255, _ui_mdTraffic(quality, 170, 90));
+}
+
+/**
+ * P25 Phase 1 main screen (160x128 RGB565).
+ * During a call: TGID/alias large, Source RID/alias, VC freq / NAC, and
+ * ENC <ALG> / Voice m:ss / Emergency badge.
+ * When idle or on CC: mode badge (P25 / P25T CC / VC), CC quality %, NAC,
+ * frequency/channel name large, and SYS XXX SXX or Ch/freq below.
+ */
+#ifdef CONFIG_P25_TX
+static void _ui_drawP25Tx(bool memory, long long since)
+{
+    const channel_t *ch = &last_state.channel;
+    char text[48], freq[16];
+    point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+    point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 3;
+    l2.y += 1;
+    l3.y -= 1;
+    l4.y -= 3;
+#endif
+
+    point_t sym = l1;
+    sym.y -= (gfx_getFontHeight(FONT_SIZE_12PT)
+              - gfx_getFontHeight(layout.line1_font))
+           / 2;
+    gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, mdTx,
+                   SYMBOL_CALL_MADE);
+    snprintf(text, sizeof(text), "TG %u",
+             (unsigned)p25Tx_talkgroup(last_state.settings.p25TxTg));
+    _ui_mdBigLine(l1, FONT_SIZE_12PT, gfx_getFontHeight(layout.line1_font) + 2,
+                  NULL, mdTx, text, mdTx);
+
+    uint32_t rid = p25Tx_radioId(last_state.settings.p25TxId,
+                                 last_state.settings.dmrTxId);
+    gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+              "ID %lu", (unsigned long)rid);
+
+    _ui_mdFreq(freq, sizeof(freq), ch->tx_frequency);
+    char name[sizeof(ch->name) + 1];
+    snprintf(name, sizeof(name), "%s", memory ? ch->name : freq);
+    for (size_t len = strlen(name);; len--) {
+        name[len] = '\0';
+        snprintf(text, sizeof(text), "%s  NAC %03X", name,
+                 (unsigned)p25Tx_nac(last_state.settings.p25TxNac));
+        if (len <= 1
+            || _ui_mdTextWidth(layout.line3_font, text)
+                   <= CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
+            break;
+    }
+    gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s", text);
+
+    char d[24];
+    _ui_mdDuration(d, sizeof(d), getTick() - since);
+    gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTx,
+              "P25 TX %s", d);
+
+    _ui_mdMeter("PWR", ch->power / 100, 50, mdTx, 0, "MIC", _ui_micBar(), 255,
+                mdTx);
+}
+#endif
+
+void _ui_drawP25Main(ui_state_t *ui_state, bool memory)
+{
+    struct p25Status ps;
+    long long now = getTick();
+    char text[40], freq[16];
+
+#ifdef CONFIG_P25_TX
+    static bool wasTx;
+    static long long txSince;
+    bool tx = (rtx_getCurrentStatus().opStatus == TX);
+    if (tx && !wasTx)
+        txSince = now;
+    wasTx = tx;
+    if (tx) {
+        (void)ui_state;
+        _ui_drawP25Tx(memory, txSince);
+        return;
+    }
+#endif
+
+    p25_getStatus(&ps);
+
+    const struct p25StatusCall *sc = p25_shownCall(&ps, now);
+    if (sc != NULL) {
+        const struct p25Call *c = &sc->call;
+        point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+        point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+        l1.y += 3;
+        l2.y += 1;
+        l3.y -= 1;
+        l4.y -= 3;
+#endif
+        color_t dstColor = c->emergency ? mdTx : mdGroup;
+
+        point_t sym = l1;
+        sym.y -= (gfx_getFontHeight(FONT_SIZE_12PT)
+                  - gfx_getFontHeight(layout.line1_font))
+               / 2;
+        gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, dstColor,
+                       SYMBOL_CALL_RECEIVED);
+        _ui_p25CallDst(text, sizeof(text), c);
+        _ui_mdBigLine(l1, FONT_SIZE_12PT,
+                      gfx_getFontHeight(layout.line1_font) + 2, NULL, dstColor,
+                      text, dstColor);
+
+        gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT,
+                       color_white, SYMBOL_CALL_MADE);
+        if (c->ids && c->src != 0) {
+            _ui_p25Src(text, sizeof(text), c->src);
+            gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+                      "%s", text);
+        } else {
+            gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, mdMuted,
+                      "unknown");
+        }
+
+        uint16_t nacVal = c->nacKnown ? c->nac : ps.nac;
+        bool hasNac = c->nacKnown || ps.nacKnown;
+        if (ps.trunked && ps.vcHz != 0) {
+            snprintf(freq, sizeof(freq), "%lu.%04lu",
+                     (unsigned long)(ps.vcHz / 1000000u),
+                     (unsigned long)(ps.vcHz % 1000000u / 100u));
+            if (hasNac)
+                snprintf(text, sizeof(text), "VC %s NAC %03X", freq,
+                         (unsigned)(nacVal & 0x0FFFu));
+            else
+                snprintf(text, sizeof(text), "VC %s", freq);
+            if (_ui_mdTextWidth(layout.line3_font, text)
+                > CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad)
+                snprintf(text, sizeof(text), "VC %s", freq);
+        } else if (hasNac) {
+            snprintf(text, sizeof(text), "P25  NAC %03X",
+                     (unsigned)(nacVal & 0x0FFFu));
+        } else {
+            snprintf(text, sizeof(text), "P25");
+        }
+        gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s",
+                  text);
+
+        if (c->emergency) {
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTx,
+                      "Emergency");
+        } else if (c->encrypted) {
+            const char *alg = p25Status_algName(c->algId);
+            gfx_drawSymbol(l4, layout.line4_symbol_size, TEXT_ALIGN_LEFT,
+                           mdWarn, SYMBOL_LOCK);
+            if (strcmp(alg, "ENC") == 0 || strcmp(alg, "CLR") == 0)
+                gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdWarn,
+                          "ENC");
+            else
+                gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdWarn,
+                          "ENC %s", alg);
+        } else if (sc->active) {
+            char d[24];
+            _ui_mdDuration(d, sizeof(d), now - sc->start);
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTalk,
+                      "Voice %s", d);
+        } else {
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted,
+                      "Ended");
+        }
+        _ui_drawP25Meter(&ps);
+        return;
+    }
+
+    /* Idle or control channel view */
+    point_t big, small;
+    point_t l1 = layout.line1_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 2;
+#endif
+    _ui_mdLines(&big, &small);
+
+    struct mdPiece p[4];
+    size_t n = 0;
+    if (ps.trunked) {
+        if (ps.trunkState == P25_TRUNK_VC_ACQUIRE
+            || ps.trunkState == P25_TRUNK_VC_ACTIVE) {
+            snprintf(p[n].text, sizeof(p[n].text), "VC");
+            p[n++].color = mdTalk;
+        } else if (ps.trunkState == P25_TRUNK_CC_HUNT) {
+            snprintf(p[n].text, sizeof(p[n].text), "P25T CC");
+            p[n++].color = mdWarn;
+        } else {
+            snprintf(p[n].text, sizeof(p[n].text), "P25T CC");
+            p[n++].color = ps.ccLocked ? mdPlace : mdMuted;
+        }
+        if (ps.ccLocked) {
+            snprintf(p[n].text, sizeof(p[n].text), "CC %u%%",
+                     (unsigned)ps.ccQuality);
+            p[n++].color = _ui_mdTraffic(ps.ccQuality, 70, 35);
+        }
+    } else {
+        snprintf(p[n].text, sizeof(p[n].text), "P25");
+        p[n++].color = mdMuted;
+        if (ps.nRecent > 0) {
+            char age[16];
+            _ui_p25CallDst(p[n].text, sizeof(p[n].text), &ps.recent[0].call);
+            p[n++].color = mdGroup;
+            _ui_mdAge(age, sizeof(age), now - ps.recent[0].last);
+            snprintf(p[n].text, sizeof(p[n].text), "%s ago", age);
+            p[n++].color = mdMuted;
+        } else if (ps.locked) {
+            snprintf(p[n].text, sizeof(p[n].text), "Carrier");
+            p[n++].color = mdMuted;
+        }
+    }
+    if (ps.nacKnown && n < 4) {
+        snprintf(p[n].text, sizeof(p[n].text), "NAC %03X",
+                 (unsigned)(ps.nac & 0x0FFFu));
+        p[n++].color = mdPlace;
+    }
+    n = _ui_mdFitHeard(p, n);
+    _ui_mdPieces(l1, FONT_SIZE_6PT, p, n);
+
+    uint32_t hz = (ps.tunedHz != 0) ? ps.tunedHz
+                                    : last_state.channel.rx_frequency;
+    _ui_mdFreq(freq, sizeof(freq), hz);
+
+    if (memory)
+        _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color_white,
+                      last_state.channel.name, color_white);
+    else
+        _ui_mdBigFreq(big, hz, color_white);
+
+    if (_ui_mdScanText(ui_state, memory, text, sizeof(text))) {
+        _ui_mdSmallLine(small, yellow_fab413, text);
+    } else if (ps.trunked && ps.sysId != 0) {
+        if (ps.siteId != 0 || ps.rfssId != 0)
+            snprintf(text, sizeof(text), "SYS %03X  S%02X",
+                     (unsigned)(ps.sysId & 0x0FFFu), (unsigned)ps.siteId);
+        else
+            snprintf(text, sizeof(text), "SYS %03X",
+                     (unsigned)(ps.sysId & 0x0FFFu));
+        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, mdPlace, "%s",
+                  text);
+    } else if (memory) {
+        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
+                 freq);
+        _ui_mdSmallLine(small, mdMuted, text);
+    } else if (!ps.locked) {
+        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted,
+                  "listening");
+    }
+
+    _ui_drawP25Meter(&ps);
+}
+
+/**
+ * Recent P25 calls, newest first: destination TG/unit, source RID, NAC or
+ * encryption badge, and how long ago. Up and Down scroll.
+ */
+void _ui_drawP25Recent(ui_state_t *ui_state)
+{
+    struct p25Status ps;
+    long long now = getTick();
+
+    p25_getStatus(&ps);
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
+              "P25 calls");
+
+    if (ps.nRecent == 0) {
+        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
+                  mdMuted, "None yet");
+        return;
+    }
+
+    uint16_t h = gfx_getFontHeight(FONT_SIZE_8PT);
+    uint16_t hs = gfx_getFontHeight(FONT_SIZE_6PT);
+    uint16_t row = h + hs + 6;
+    uint16_t first = (ui_state->menu_selected < ps.nRecent)
+                         ? ui_state->menu_selected
+                         : ps.nRecent - 1;
+    point_t pos = { layout.horizontal_pad, (uint16_t)(layout.top_h + h + 4) };
+
+    for (uint8_t i = first; i < ps.nRecent; i++) {
+        if (pos.y + hs + 2 > CONFIG_SCREEN_HEIGHT)
+            break;
+        const struct p25StatusCall *r = &ps.recent[i];
+        char dst[24], age[16], line[44];
+
+        _ui_p25CallDst(dst, sizeof(dst), &r->call);
+        _ui_mdAge(age, sizeof(age), now - r->last);
+        color_t col = r->call.emergency ? mdTx
+                    : r->call.encrypted ? mdWarn
+                                        : mdGroup;
+        gfx_print(pos, FONT_SIZE_8PT, TEXT_ALIGN_LEFT, col, "%s", dst);
+        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, mdMuted, "%s", age);
+
+        point_t sub = { pos.x, (uint16_t)(pos.y + hs + 3) };
+        if (r->call.ids && r->call.src != 0) {
+            char src[24];
+            _ui_p25Src(src, sizeof(src), r->call.src);
+            if (r->call.encrypted) {
+                const char *alg = p25Status_algName(r->call.algId);
+                if (strcmp(alg, "ENC") == 0 || strcmp(alg, "CLR") == 0)
+                    snprintf(line, sizeof(line), "from %s  ENC", src);
+                else
+                    snprintf(line, sizeof(line), "from %s  ENC %s", src, alg);
+            } else if (r->call.nacKnown) {
+                snprintf(line, sizeof(line), "from %s  NAC %03X", src,
+                         (unsigned)(r->call.nac & 0x0FFFu));
+            } else {
+                snprintf(line, sizeof(line), "from %s", src);
+            }
+        } else if (r->call.encrypted) {
+            const char *alg = p25Status_algName(r->call.algId);
+            if (strcmp(alg, "ENC") == 0 || strcmp(alg, "CLR") == 0)
+                snprintf(line, sizeof(line), "ENC");
+            else
+                snprintf(line, sizeof(line), "ENC %s", alg);
+        } else if (r->call.nacKnown) {
+            snprintf(line, sizeof(line), "NAC %03X",
+                     (unsigned)(r->call.nac & 0x0FFFu));
+        } else {
+            snprintf(line, sizeof(line), "P25");
+        }
+        gfx_print(sub, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, mdMuted, "%s", line);
+        pos.y += row;
+    }
+}
+
+#endif /* CONFIG_P25 */
+
+#ifdef CONFIG_YSF
+
+/** Check whether a YSF callsign field holds a real callsign (not empty/stars) */
+static bool _ui_ysfHasCall(const char *s)
+{
+    if (s == NULL || s[0] == '\0')
+        return false;
+    for (size_t i = 0; s[i] != '\0'; i++) {
+        if (s[i] != '*' && s[i] != ' ')
+            return true;
+    }
+    return false;
+}
+
+/** YSF Data Type tag for the main screen */
+static const char *_ui_ysfDtName(uint8_t dt)
+{
+    switch (dt) {
+        case YSF_DT_VD1:
+            return "DN1";
+        case YSF_DT_DATA_FR:
+            return "DATA";
+        case YSF_DT_VD2:
+            return "DN";
+        case YSF_DT_VOICE_FR:
+            return "VW";
+        default:
+            return "YSF";
+    }
+}
+
+/** Compact YSF Data Type tag for the recent calls list */
+static const char *_ui_ysfDtShort(uint8_t dt)
+{
+    switch (dt) {
+        case YSF_DT_VD1:
+            return "DN1";
+        case YSF_DT_DATA_FR:
+            return "DA";
+        case YSF_DT_VD2:
+            return "DN";
+        case YSF_DT_VOICE_FR:
+            return "VW";
+        default:
+            return "YSF";
+    }
+}
+
+/** YSF meter: SIG (S-level) and DEC (symbol error quality), traffic light */
+static void _ui_drawYsfMeter(const struct ysfStatus *ys)
+{
+    unsigned slevel = rssiToSlevel(last_state.rssi);
+    unsigned quality = 0;
+
+    if (ys->locked && ys->symbolError < 40u)
+        quality = (ys->symbolError <= 12u)
+                      ? 255u
+                      : (40u - ys->symbolError) * 255u / 28u;
+    _ui_mdMeter("SIG", slevel, 11, _ui_mdTraffic(slevel, 7, 4), 0, "DEC",
+                quality, 255, _ui_mdTraffic(quality, 170, 90));
+}
+
+/**
+ * Yaesu System Fusion (YSF) main screen (160x128 RGB565).
+ * During a call: source callsign large, destination or repeater path,
+ * voice/data mode tag + DG-ID, and Voice/Data duration or Ended badge.
+ * When idle: last heard callsign / DG-ID filter, frequency or channel name
+ * large, listening/locked status, and SIG + DEC meters.
+ */
+#ifdef CONFIG_YSF_TX
+static void _ui_drawYsfTx(bool memory, long long since)
+{
+    const channel_t *ch = &last_state.channel;
+    char freq[16];
+    point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+    point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 3;
+    l2.y += 1;
+    l3.y -= 1;
+    l4.y -= 3;
+#endif
+
+    char call[11];
+    ysfTx_callsign(last_state.settings.callsign, call);
+    call[10] = '\0';
+    for (int i = 9; i >= 0 && call[i] == ' '; i--)
+        call[i] = '\0';
+
+    char rid[6];
+    ysfTx_radioId(last_state.settings.ysfRadioId, rid);
+    rid[5] = '\0';
+
+    point_t sym = l1;
+    sym.y -= (gfx_getFontHeight(FONT_SIZE_12PT)
+              - gfx_getFontHeight(layout.line1_font))
+           / 2;
+    gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, mdTx,
+                   SYMBOL_CALL_MADE);
+    _ui_mdBigLine(l1, FONT_SIZE_12PT, gfx_getFontHeight(layout.line1_font) + 2,
+                  NULL, mdTx, call, mdTx);
+
+    gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+              "ID %s  DG %02u", rid,
+              (unsigned)ysfTx_dgId(last_state.settings.ysfTxDgId));
+
+    _ui_mdFreq(freq, sizeof(freq), ch->tx_frequency);
+    gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s",
+              memory ? ch->name : freq);
+
+    char d[24];
+    _ui_mdDuration(d, sizeof(d), getTick() - since);
+    gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdTx,
+              "YSF DN TX %s", d);
+
+    _ui_mdMeter("PWR", ch->power / 100, 50, mdTx, 0, "MIC", _ui_micBar(), 255,
+                mdTx);
+}
+#endif
+
+void _ui_drawYsfMain(ui_state_t *ui_state, bool memory)
+{
+    struct ysfStatus ys;
+    long long now = getTick();
+    char text[40], freq[16];
+
+#ifdef CONFIG_YSF_TX
+    static bool wasTx;
+    static long long txSince;
+    bool tx = (rtx_getCurrentStatus().opStatus == TX);
+    if (tx && !wasTx)
+        txSince = now;
+    wasTx = tx;
+    if (tx) {
+        (void)ui_state;
+        _ui_drawYsfTx(memory, txSince);
+        return;
+    }
+#endif
+
+    ysf_getStatus(&ys);
+
+    const struct ysfStatusCall *sc = ysf_shownCall(&ys, now);
+    if (sc != NULL) {
+        const struct ysfCallInfo *c = &sc->call;
+        point_t l1 = layout.line1_pos, l2 = layout.line2_pos;
+        point_t l3 = layout.line3_pos, l4 = layout.line4_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+        l1.y += 3;
+        l2.y += 1;
+        l3.y -= 1;
+        l4.y -= 3;
+#endif
+        const char *srcStr = _ui_ysfHasCall(c->src) ? c->src : "YSF";
+        point_t sym = l1;
+        sym.y -= (gfx_getFontHeight(FONT_SIZE_12PT)
+                  - gfx_getFontHeight(layout.line1_font))
+               / 2;
+        gfx_drawSymbol(sym, layout.line1_symbol_size, TEXT_ALIGN_LEFT, mdGroup,
+                       SYMBOL_CALL_MADE);
+        _ui_mdBigLine(l1, FONT_SIZE_12PT,
+                      gfx_getFontHeight(layout.line1_font) + 2, NULL, mdGroup,
+                      srcStr, mdGroup);
+
+        gfx_drawSymbol(l2, layout.line2_symbol_size, TEXT_ALIGN_LEFT,
+                       color_white, SYMBOL_CALL_RECEIVED);
+        if (_ui_ysfHasCall(c->dst) && strcmp(c->dst, "ALL") != 0)
+            snprintf(text, sizeof(text), "-> %s", c->dst);
+        else if (_ui_ysfHasCall(c->down))
+            snprintf(text, sizeof(text), "via %s", c->down);
+        else if (_ui_ysfHasCall(c->up))
+            snprintf(text, sizeof(text), "via %s", c->up);
+        else
+            snprintf(text, sizeof(text), "-> ALL");
+        gfx_print(l2, layout.line2_font, TEXT_ALIGN_CENTER, color_white,
+                  "%s", text);
+
+        snprintf(text, sizeof(text), "%s  DG-ID %02u", _ui_ysfDtName(c->dt),
+                 (unsigned)c->dgId);
+        gfx_print(l3, layout.line3_font, TEXT_ALIGN_CENTER, mdPlace, "%s",
+                  text);
+
+        if (sc->active) {
+            char d[24];
+            bool isData = (c->dt == YSF_DT_DATA_FR);
+            _ui_mdDuration(d, sizeof(d), now - sc->start);
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER,
+                      isData ? mdGroup : mdTalk, "%s %s",
+                      isData ? "Data" : "Voice", d);
+        } else {
+            gfx_print(l4, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted,
+                      "Ended");
+        }
+        _ui_drawYsfMeter(&ys);
+        return;
+    }
+
+    /* Idle view */
+    point_t big, small;
+    point_t l1 = layout.line1_pos;
+#if CONFIG_SCREEN_HEIGHT > 127
+    l1.y += 2;
+#endif
+    _ui_mdLines(&big, &small);
+
+    struct mdPiece p[4];
+    size_t n = 0;
+    snprintf(p[n].text, sizeof(p[n].text), "YSF");
+    p[n++].color = mdMuted;
+    if (ys.nRecent > 0) {
+        char age[16];
+        const char *lastSrc = _ui_ysfHasCall(ys.recent[0].call.src)
+                                  ? ys.recent[0].call.src
+                                  : "YSF";
+        snprintf(p[n].text, sizeof(p[n].text), "%s", lastSrc);
+        p[n++].color = mdGroup;
+        _ui_mdAge(age, sizeof(age), now - ys.recent[0].last);
+        snprintf(p[n].text, sizeof(p[n].text), "%s ago", age);
+        p[n++].color = mdMuted;
+    } else if (ys.locked) {
+        snprintf(p[n].text, sizeof(p[n].text), "locked");
+        p[n++].color = mdPlace;
+    }
+    if (n < 4) {
+        uint8_t effDg = (last_state.channel.ysf.rxDgId != 0)
+                            ? last_state.channel.ysf.rxDgId
+                            : last_state.settings.ysfDgId;
+        if (effDg != 0 && effDg <= 99u) {
+            snprintf(p[n].text, sizeof(p[n].text), "DG-ID %02u",
+                     (unsigned)effDg);
+            p[n++].color = mdPlace;
+        } else {
+            snprintf(p[n].text, sizeof(p[n].text), "DG-ID Any");
+            p[n++].color = mdMuted;
+        }
+    }
+    n = _ui_mdFitHeard(p, n);
+    _ui_mdPieces(l1, FONT_SIZE_6PT, p, n);
+
+    uint32_t hz = (ys.tunedHz != 0) ? ys.tunedHz
+                                    : last_state.channel.rx_frequency;
+    _ui_mdFreq(freq, sizeof(freq), hz);
+
+    if (memory)
+        _ui_mdBigLine(big, FONT_SIZE_16PT, 0, NULL, color_white,
+                      last_state.channel.name, color_white);
+    else
+        _ui_mdBigFreq(big, hz, color_white);
+
+    if (_ui_mdScanText(ui_state, memory, text, sizeof(text))) {
+        _ui_mdSmallLine(small, yellow_fab413, text);
+    } else if (memory) {
+        snprintf(text, sizeof(text), "Ch %u  %s", last_state.channel_number,
+                 freq);
+        _ui_mdSmallLine(small, mdMuted, text);
+    } else if (ys.locked) {
+        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, mdPlace,
+                  "locked");
+    } else {
+        gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, mdMuted,
+                  "listening");
+    }
+
+    _ui_drawYsfMeter(&ys);
+}
+
+/**
+ * Recent YSF calls, newest first: source callsign, mode (DN/DN1/VW/DA),
+ * DG-ID, and age. Up and Down scroll.
+ */
+void _ui_drawYsfRecent(ui_state_t *ui_state)
+{
+    struct ysfStatus ys;
+    long long now = getTick();
+
+    ysf_getStatus(&ys);
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER, color_white,
+              "YSF calls");
+
+    if (ys.nRecent == 0) {
+        gfx_print(layout.line3_pos, layout.line3_font, TEXT_ALIGN_CENTER,
+                  mdMuted, "None yet");
+        return;
+    }
+
+    uint16_t h = gfx_getFontHeight(FONT_SIZE_8PT);
+    uint16_t hs = gfx_getFontHeight(FONT_SIZE_6PT);
+    uint16_t row = h + hs + 6;
+    uint16_t first = (ui_state->menu_selected < ys.nRecent)
+                         ? ui_state->menu_selected
+                         : ys.nRecent - 1;
+    point_t pos = { layout.horizontal_pad, (uint16_t)(layout.top_h + h + 4) };
+
+    for (uint8_t i = first; i < ys.nRecent; i++) {
+        if (pos.y + hs + 2 > CONFIG_SCREEN_HEIGHT)
+            break;
+        const struct ysfStatusCall *r = &ys.recent[i];
+        char age[16], line[40];
+        const char *src = _ui_ysfHasCall(r->call.src) ? r->call.src : "YSF";
+
+        _ui_mdAge(age, sizeof(age), now - r->last);
+        gfx_print(pos, FONT_SIZE_8PT, TEXT_ALIGN_LEFT, mdGroup, "%s", src);
+        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, mdMuted, "%s", age);
+
+        point_t sub = { pos.x, (uint16_t)(pos.y + hs + 3) };
+        snprintf(line, sizeof(line), "%s  DG-ID %02u",
+                 _ui_ysfDtShort(r->call.dt), (unsigned)r->call.dgId);
+        gfx_print(sub, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, mdMuted, "%s", line);
+        pos.y += row;
+    }
+}
+
+#endif /* CONFIG_YSF */
+
+#endif /* CONFIG_UI_FM_SCREEN || CONFIG_DMR_RX || CONFIG_P25 || CONFIG_YSF */
 
 #ifdef UI_CALL_HISTORY
 /** @return the number of calls saved of a mode (Menu > Saved calls) */

@@ -47,6 +47,11 @@ struct builtinChannel {
 static const struct builtinChannel channels[] = {
 #define CPS_CHANNEL(name, freq, mode) { (name), (freq), (mode) },
 #define FM_CHANNEL(name, rx, ...) { (name), (rx), OPMODE_FM },
+#define P25_CHANNEL(name, freq, ...) { (name), (freq), OPMODE_P25 },
+#define P25_SITE(name, cc1, ...) { (name), (cc1), OPMODE_P25 },
+#define P25_TG(...)
+#define P25_RID(...)
+#define YSF_CHANNEL(name, freq, ...) { (name), (freq), OPMODE_YSF },
 #define TETRA_FILTER(...)
 #define TETRA_ID(...)
 #define TETRA_LA(...)
@@ -56,6 +61,11 @@ static const struct builtinChannel channels[] = {
 #undef TETRA_LA
 #undef TETRA_ID
 #undef TETRA_FILTER
+#undef YSF_CHANNEL
+#undef P25_RID
+#undef P25_TG
+#undef P25_SITE
+#undef P25_CHANNEL
 #undef FM_CHANNEL
 #undef CPS_CHANNEL
     { NULL, 0, OPMODE_NONE },
@@ -122,6 +132,12 @@ int cps_readChannel(channel_t *channel, uint16_t pos)
         channel->txDcs = (c.toneFlags & CHLIST_TX_DCS) ? 1 : 0;
         channel->rxDcsInv = (c.toneFlags & CHLIST_RX_DCS_INV) ? 1 : 0;
         channel->txDcsInv = (c.toneFlags & CHLIST_TX_DCS_INV) ? 1 : 0;
+    } else if (c.mode == OPMODE_P25) {
+        channel->p25.rxNac = (uint16_t)c.rxTone | ((uint16_t)c.txTone << 8);
+        channel->p25.flags = c.toneFlags;
+        channel->p25.siteIdx = c.reserved;
+    } else if (c.mode == OPMODE_YSF) {
+        channel->ysf.rxDgId = (c.rxTone <= 99) ? c.rxTone : 0;
     }
     strncpy(channel->name, c.name, sizeof(channel->name) - 1);
 #else

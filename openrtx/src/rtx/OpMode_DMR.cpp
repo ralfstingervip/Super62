@@ -9,6 +9,7 @@
 #include <zephyr/kernel.h>
 #endif
 #include <string.h>
+#include "hwconfig.h"
 #include "interfaces/audio.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
@@ -25,15 +26,15 @@
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "core/state.h"
-#ifdef PLATFORM_C62
-#include "drivers/audio/csk6_codec.h"
-#endif
 #ifdef CONFIG_ROGER_BEEP
 #include "core/roger_beep.h"
 #endif
 #ifdef CONFIG_VOX
 #include "core/vox.h"
 #endif
+#endif
+#if defined(PLATFORM_C62) && (defined(CONFIG_DMR_TX) || defined(CONFIG_DMR_VOICE))
+#include "drivers/audio/csk6_codec.h"
 #endif
 #include "protocols/DMR/DmrCrypt.h"
 #include "protocols/DMR/DmrSpeech.h"
@@ -73,7 +74,7 @@
  * Large state: static, there is only one DMR mode. The sample buffer is
  * also NXDN's (OpMode_NXDN.cpp): one mode runs at a time, and RAM is short
  */
-int16_t dmrBaseband[2 * HALF_SAMPLES];
+int16_t dmrBaseband[2 * HALF_SAMPLES] __attribute__((aligned(4)));
 #define baseband dmrBaseband
 #ifdef CONFIG_DMR_SECTION
 static struct dmrLink receiver __attribute__((section(CONFIG_DMR_SECTION)));
@@ -140,6 +141,7 @@ static long long voxStart; /* When VOX keyed up */
 static long long voxBusy;  /* Last time a DMR signal was heard */
 #endif
 static long long txStart;
+static uint32_t txFreq;
 static long long txLast;   /* When the last burst was handed over */
 static long long txGapMax; /* Longest between two, ms: 60 if on time */
 #ifdef __ZEPHYR__
@@ -149,6 +151,7 @@ static bool txPrioRaised;
 static pathId txPath = -1;
 static streamId txStream = -1;
 static stream_sample_t *txIdle;
+static bool txFailed;
 static void txEnd(void);
 #endif
 
@@ -420,6 +423,9 @@ void OpMode_DMR::enable()
     freq = 0;
     reset();
     startRx = true;
+#ifdef CONFIG_DMR_TX
+    txFailed = false;
+#endif
     dmrSpeech_setMode(OPMODE_DMR);
     dmrSpeech_start();
 #ifdef __ZEPHYR__
@@ -438,13 +444,8 @@ void OpMode_DMR::disable()
 {
     startRx = false;
     startTx = false;
-#ifdef __ZEPHYR__
-    if (rxPrioRaised) {
-        k_thread_priority_set(k_current_get(), rxPrio);
-        rxPrioRaised = false;
-    }
-#endif
 #ifdef CONFIG_DMR_TX
+    txFailed = false;
     if (txStream >= 0 || txPath >= 0) {
         txEnd();
         platform_ledOff(RED);
@@ -455,6 +456,12 @@ void OpMode_DMR::disable()
     voxMonitoring = false;
     voxKeyed = false;
 #endif
+#endif
+#ifdef __ZEPHYR__
+    if (rxPrioRaised) {
+        k_thread_priority_set(k_current_get(), rxPrio);
+        rxPrioRaised = false;
+    }
 #endif
     dmrSpeech_stop();
     stopSampling();
@@ -575,7 +582,10 @@ void dmrTxVoxOff(void)
 /** @return true if PTT or VOX asks for a transmission allowed here */
 static bool txWanted(const rtxStatus_t *rtx)
 {
-    return txKeyed(rtx) && !rtx->txDisable;
+    bool keyed = txKeyed(rtx);
+    if (!keyed)
+        txFailed = false;
+    return keyed && !txFailed && !rtx->txDisable;
 }
 
 #ifdef CONFIG_ROGER_BEEP
@@ -633,7 +643,7 @@ static bool txBegin(const rtxStatus_t *rtx)
     for (size_t i = 0; i < M17::rrc_taps_48k.size(); i += DMR_MOD_SPS)
         dc += M17::rrc_taps_48k[i];
     float outer = 3.0f * M17_RRC_GAIN * dc * DMR_OVER_M17;
-#if defined(PLATFORM_C62)
+#ifdef CONFIG_TX_BASEBAND_INVERT
     /* The modulator inverts, as for M17 (OpMode_M17.cpp invertTxPhase) */
     outer = -outer;
 #endif
@@ -658,6 +668,7 @@ static bool txBegin(const rtxStatus_t *rtx)
     txEnding = false;
     txFinishing = false;
     txStart = getTick();
+    txFreq = rtx->txFrequency;
     txLast = 0;
     txGapMax = 0;
 #ifdef __ZEPHYR__
@@ -674,6 +685,8 @@ static bool txBegin(const rtxStatus_t *rtx)
 #endif
 
     memset(txBuffer, 0, sizeof(txBuffer));
+    /* Release shared PSRAM speech stack/DTCM before starting TX encoder */
+    dmrSpeech_stop();
     bool voice = dmrTxVoice_start();
     radio_enableTx();
     txPath = audioPath_request(SOURCE_MCU, SINK_RTX, PRIO_TX);
@@ -684,6 +697,8 @@ static bool txBegin(const rtxStatus_t *rtx)
     if (txStream < 0)
         return false;
     txIdle = outputStream_getIdleBuffer(txStream);
+    if (txIdle == NULL)
+        return false;
     DLOG("dmr tx on %lu.%05lu: TG %lu from %lu, CC%u, %s",
          (unsigned long)(rtx->txFrequency / 1000000),
          (unsigned long)(rtx->txFrequency % 1000000 / 10),
@@ -704,6 +719,7 @@ static void txEnd(void)
         audioPath_release(txPath);
     txStream = -1;
     txPath = -1;
+    txIdle = NULL;
     radio_disableRtx();
     dmrTxVoice_stop();
 #ifdef __ZEPHYR__
@@ -776,8 +792,11 @@ static bool txNext(const rtxStatus_t *rtx)
         return false;
     }
 
+    if (txIdle == NULL)
+        return false;
     dmrMod_period(&txMod, bits, txIdle);
-    outputStream_sync(txStream, true);
+    if (!outputStream_sync(txStream, true))
+        return false;
     txIdle = outputStream_getIdleBuffer(txStream);
     long long now = getTick();
     if (txLast != 0 && now - txLast > txGapMax)
@@ -831,15 +850,30 @@ void OpMode_DMR::update(rtxStatus_t *const rtx, const bool newCfg)
                 platform_ledOn(RED);
                 if (!txBegin(rtx)) {
                     DLOG("dmr tx: no output stream");
+                    txFailed = true;
                     txEnd();
+                    dmrSpeech_setMode(OPMODE_DMR);
+                    dmrSpeech_start();
                     platform_ledOff(RED);
                     rtx->opStatus = OFF;
                     startRx = true;
                     return;
                 }
             }
+            if (rtx->txDisable || (newCfg && rtx->txFrequency != txFreq)) {
+                txFailed = true;
+                txEnd();
+                dmrSpeech_setMode(OPMODE_DMR);
+                dmrSpeech_start();
+                platform_ledOff(RED);
+                rtx->opStatus = OFF;
+                startRx = true;
+                return;
+            }
             if (!txNext(rtx)) {
                 txEnd();
+                dmrSpeech_setMode(OPMODE_DMR);
+                dmrSpeech_start();
                 platform_ledOff(RED);
                 rtx->opStatus = OFF;
                 startRx = true;

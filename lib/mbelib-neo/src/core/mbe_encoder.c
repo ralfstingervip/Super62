@@ -11,6 +11,7 @@
 #include "mbe_encoder.h"
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -43,6 +44,31 @@ void
 mbe_encoder_frontend_reset(struct mbe_encoder_frontend* fe) {
     mbe_analysis_reset(&fe->analysis);
 }
+
+#ifdef MBE_OPENRTX
+struct mbe_encoder_frontend*
+mbe_openrtx_shared_frontend(void) {
+    static struct mbe_encoder_frontend* shared = NULL;
+    static bool failed = false;
+    if (failed) {
+        return NULL;
+    }
+    if (shared == NULL) {
+        struct mbe_encoder_frontend* fe = calloc(1, sizeof(*fe));
+        if (fe == NULL) {
+            failed = true;
+            return NULL;
+        }
+        if (mbe_encoder_frontend_open(fe) != 0) {
+            free(fe);
+            failed = true;
+            return NULL;
+        }
+        shared = fe;
+    }
+    return shared;
+}
+#endif
 
 /*
  * Every test below reads a float's bit pattern from memory and compares its

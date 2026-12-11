@@ -106,11 +106,13 @@ struct ambe2450_dct_cache {
 static struct ambe2450_dct_cache ambe2450_cache MBE_OPENRTX_LARGE;
 
 void mbe_openrtxReset2400(void);
+void mbe_openrtxResetImbe(void);
 
 void
 mbe_openrtxReset(void) {
     ambe2450_cache.inited = 0;
     mbe_openrtxReset2400();
+    mbe_openrtxResetImbe();
 }
 #else
 static MBE_THREAD_LOCAL struct ambe2450_dct_cache ambe2450_cache = {0};

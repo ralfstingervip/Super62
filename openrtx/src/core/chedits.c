@@ -73,6 +73,9 @@ static struct edit *find(uint16_t index, uint32_t rxHz)
 /** Whether two channels differ in what an edit keeps */
 static bool differs(const channel_t *a, const channel_t *b)
 {
+    if (a->mode == OPMODE_P25 || b->mode == OPMODE_P25
+        || a->mode == OPMODE_YSF || b->mode == OPMODE_YSF)
+        return false;
     return a->bandwidth != b->bandwidth || a->power != b->power
         || a->fm.rxToneEn != b->fm.rxToneEn || a->fm.rxTone != b->fm.rxTone
         || a->fm.txToneEn != b->fm.txToneEn || a->fm.txTone != b->fm.txTone
@@ -94,6 +97,9 @@ void chedits_init(void)
 
 void chedits_apply(uint16_t index, channel_t *ch)
 {
+    if (ch->mode == OPMODE_P25 || ch->mode == OPMODE_YSF)
+        return;
+
     pthread_mutex_lock(&mutex);
     const struct edit *e = find(index, ch->rx_frequency);
     if (e != NULL) {
@@ -113,6 +119,10 @@ void chedits_apply(uint16_t index, channel_t *ch)
 
 void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
 {
+    if (base->mode == OPMODE_P25 || ch->mode == OPMODE_P25
+        || base->mode == OPMODE_YSF || ch->mode == OPMODE_YSF)
+        return;
+
     pthread_mutex_lock(&mutex);
     struct edit *e = find(index, base->rx_frequency);
 

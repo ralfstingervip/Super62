@@ -78,6 +78,9 @@
 #ifdef CONFIG_SPECTRUM
 #include "core/spectrum.h"
 #endif
+#ifdef CONFIG_APRS
+#include "core/aprs.h"
+#endif
 #ifdef CONFIG_MEMCH
 #include "core/memch.h"
 #endif
@@ -100,7 +103,21 @@
 #ifdef CONFIG_NXDN_TX
 #include "protocols/NXDN/NxdnTx.h"
 #endif
-#ifdef CONFIG_CHLIST
+#ifdef CONFIG_P25
+#include "protocols/P25/P25Status.h"
+#include "protocols/P25/P25Speech.h"
+#ifdef CONFIG_P25_TX
+#include "protocols/P25/P25Tx.h"
+#endif
+#endif
+#ifdef CONFIG_YSF
+#include "protocols/YSF/YsfStatus.h"
+#include "protocols/YSF/YsfSpeech.h"
+#ifdef CONFIG_YSF_TX
+#include "protocols/YSF/YsfTx.h"
+#endif
+#endif
+#if defined(CONFIG_CHLIST) || defined(CONFIG_P25)
 #include "core/chlist.h"
 #endif
 #ifdef CONFIG_CHEDITS
@@ -176,6 +193,9 @@ const char *menu_items[] =
 #ifdef CONFIG_SPECTRUM
     "Band scope",
 #endif
+#ifdef CONFIG_APRS
+    "APRS",
+#endif
 #ifdef CONFIG_TETRA
     "Messages",
     "Activity",
@@ -213,6 +233,12 @@ const char *settings_items[] =
 #endif
 #ifdef CONFIG_NXDN_RX
     "NXDN",
+#endif
+#ifdef CONFIG_P25
+    "P25",
+#endif
+#ifdef CONFIG_YSF
+    "YSF",
 #endif
     "Accessibility",
     "Default Settings"
@@ -327,6 +353,34 @@ const char *settings_nxdn_items[] =
 };
 #endif
 
+#ifdef CONFIG_P25
+const char *settings_p25_items[] =
+{
+    "NAC filter",
+    "Trunk follow",
+    "Encrypted",
+#ifdef CONFIG_P25_TX
+    "TX NAC",
+    "Talkgroup",
+    "Radio ID",
+    "Power",
+#endif
+};
+#endif
+
+#ifdef CONFIG_YSF
+const char *settings_ysf_items[] =
+{
+    "DG-ID",
+#ifdef CONFIG_YSF_TX
+    "TX DG-ID",
+    "Callsign",
+    "Radio ID",
+    "Power",
+#endif
+};
+#endif
+
 #ifdef CONFIG_TETRA
 const char *settings_tetra_items[] =
 {
@@ -379,7 +433,9 @@ const char *info_items[] =
 
 const char *authors[] =
 {
-#ifdef CONFIG_TETRA
+#if defined(CONFIG_TETRA) || defined(CONFIG_SPLASH_LOGO)
+    "Ultra 62 by:",
+    "RSV",
     "Super62 by:",
     "Jackson Zhou",
     "jkzhou.ca",
@@ -449,6 +505,12 @@ static const uint8_t settingsModeItems[] = { S_FM,
 #ifdef CONFIG_NXDN_RX
                                              S_NXDN,
 #endif
+#ifdef CONFIG_P25
+                                             S_P25,
+#endif
+#ifdef CONFIG_YSF
+                                             S_YSF,
+#endif
                                            };
 static const uint8_t settingsModeOf[] = { OPMODE_FM,
 #ifdef CONFIG_M17
@@ -462,6 +524,12 @@ static const uint8_t settingsModeOf[] = { OPMODE_FM,
 #endif
 #ifdef CONFIG_NXDN_RX
                                           OPMODE_NXDN,
+#endif
+#ifdef CONFIG_P25
+                                          OPMODE_P25,
+#endif
+#ifdef CONFIG_YSF
+                                          OPMODE_YSF,
 #endif
                                         };
 static const uint8_t settingsOtherItems[] = { S_RADIO, S_REPEATER,
@@ -537,6 +605,12 @@ const uint8_t settings_dmr_num = sizeof(settings_dmr_items) / sizeof(settings_dm
 #endif
 #ifdef CONFIG_NXDN_RX
 const uint8_t settings_nxdn_num = sizeof(settings_nxdn_items) / sizeof(settings_nxdn_items[0]);
+#endif
+#ifdef CONFIG_P25
+const uint8_t settings_p25_num = sizeof(settings_p25_items) / sizeof(settings_p25_items[0]);
+#endif
+#ifdef CONFIG_YSF
+const uint8_t settings_ysf_num = sizeof(settings_ysf_items) / sizeof(settings_ysf_items[0]);
 #endif
 const uint8_t settings_accessibility_num = sizeof(settings_accessibility_items)/sizeof(settings_accessibility_items[0]);
 #ifdef CONFIG_TETRA
@@ -937,6 +1011,14 @@ static int32_t _ui_indexOfNumber(uint16_t number, uint8_t mode)
 #endif
 }
 
+#ifdef CONFIG_P25
+static void _ui_p25ApplySettings(void);
+static void _ui_p25VfoFreqChanged(channel_t *ch);
+#endif
+#ifdef CONFIG_YSF
+static void _ui_ysfApplySettings(void);
+#endif
+
 static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
 {
     channel_t channel;
@@ -967,6 +1049,14 @@ static int _ui_fsm_loadChannel(int16_t channel_index, bool *sync_rtx)
                                                 channel.mode);
         // Copy channel read to state
         state.channel = channel;
+#ifdef CONFIG_P25
+        if(state.channel.mode == OPMODE_P25)
+            _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+        if(state.channel.mode == OPMODE_YSF)
+            _ui_ysfApplySettings();
+#endif
         *sync_rtx = true;
     }
 
@@ -1040,6 +1130,9 @@ static void _ui_fsm_confirmVFOInput(bool *sync_rtx)
         {
             state.channel.rx_frequency = ui_state.new_rx_frequency;
             state.channel.tx_frequency = ui_state.new_tx_frequency;
+#ifdef CONFIG_P25
+            _ui_p25VfoFreqChanged(&state.channel);
+#endif
             *sync_rtx = true;
             // force init to clear any prompts in progress.
             // defer play because play is called at the end of the function
@@ -1284,9 +1377,11 @@ static void _ui_dmrApplySettings(void)
                         state.settings.dmrColourCode);
 }
 
-#ifdef CONFIG_DMR_TX
+#if defined(CONFIG_DMR_TX) || defined(CONFIG_P25_TX) || defined(CONFIG_YSF_TX)
 static void _ui_changeFmSetting(uint8_t item, int step);
+#endif
 
+#ifdef CONFIG_DMR_TX
 /** An ID or talkgroup one up or down, from 1 to DMR_TX_ID_MAX around */
 static uint32_t _ui_stepDmrId(uint32_t id, int step)
 {
@@ -1549,6 +1644,272 @@ static bool _ui_dmrKeys(kbd_msg_t msg)
 #else
         state.ui_screen = DMR_RECENT;
 #endif
+        return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef CONFIG_P25
+/* In ui_modes.c and ui_menu.c */
+extern void _ui_drawP25Recent(ui_state_t *ui_state);
+extern void _ui_drawSettingsP25(ui_state_t *ui_state);
+
+/**
+ * Push the effective P25 NAC, follow, and encrypted-call filter to P25Status.
+ * Uses the channel's rxNac when set, otherwise settings.p25Nac.
+ */
+static void _ui_p25ApplySettings(void)
+{
+    uint16_t nac = (state.channel.mode == OPMODE_P25
+                    && state.channel.p25.rxNac != 0)
+                       ? state.channel.p25.rxNac
+                       : state.settings.p25Nac;
+    p25Status_setFilter(nac, !state.settings.p25NoFollow,
+                        state.settings.p25ShowEnc != 0);
+}
+
+/**
+ * Update P25 site metadata and rx_only after changing a VFO frequency.
+ */
+static void _ui_p25VfoFreqChanged(channel_t *ch)
+{
+    if (ch->mode != OPMODE_P25)
+        return;
+
+    ch->p25.flags &= (uint8_t)~CHLIST_P25_CH_SITE;
+    ch->p25.siteIdx = 0xFFu;
+#ifdef CONFIG_CHLIST
+    ch->rx_only =
+        (chlist_p25SiteCcsForFreq(ch->rx_frequency, NULL, 0u) > 0u) ? 1 : 0;
+#else
+    ch->rx_only = 0;
+#endif
+}
+
+/**
+ * Change a P25 setting.
+ *
+ * @param item: enum settingsP25Items.
+ * @param step: +1 or -1.
+ */
+static void _ui_changeP25Setting(uint8_t item, int step)
+{
+    switch (item) {
+        case P25_S_NAC:
+            state.settings.p25Nac =
+                (uint16_t)((state.settings.p25Nac + 4097 + step) % 4097);
+            if (state.channel.mode == OPMODE_P25)
+                state.channel.p25.rxNac = 0;
+            break;
+        case P25_S_FOLLOW:
+            state.settings.p25NoFollow = !state.settings.p25NoFollow;
+            break;
+        case P25_S_ENC:
+            state.settings.p25ShowEnc = !state.settings.p25ShowEnc;
+            break;
+#ifdef CONFIG_P25_TX
+        case P25_S_TX_NAC: {
+            uint16_t nac = p25Tx_nac(state.settings.p25TxNac);
+            state.settings.p25TxNac =
+                (uint16_t)(((nac + 4096 + step) % 4096) + 1);
+            return;
+        }
+        case P25_S_TX_TG: {
+            uint16_t tg = p25Tx_talkgroup(state.settings.p25TxTg);
+            if (step < 0 && tg <= 1)
+                state.settings.p25TxTg = 65535u;
+            else if (step > 0 && tg >= 65535u)
+                state.settings.p25TxTg = 1u;
+            else
+                state.settings.p25TxTg = (uint16_t)(tg + step);
+            return;
+        }
+        case P25_S_TX_ID: {
+            uint32_t id = p25Tx_radioId(state.settings.p25TxId,
+                                        state.settings.dmrTxId);
+            if (step < 0 && id <= 1)
+                state.settings.p25TxId = 16777215u;
+            else if (step > 0 && id >= 16777215u)
+                state.settings.p25TxId = 1u;
+            else
+                state.settings.p25TxId = id + step;
+            return;
+        }
+        case P25_S_POWER:
+            _ui_changeFmSetting(FM_POWER, step);
+            return;
+#endif
+        default:
+            return;
+    }
+    _ui_p25ApplySettings();
+}
+
+/**
+ * P25 keys on the main screens (called before KEY_ESC in VFO and MEM):
+ * - RED (ESC): skip active call / return to CC; when idle, normal VFO/MEM.
+ * - #: toggle talkgroup hold on current/last group call.
+ * - *: toggle NAC lock between Any and currently decoded NAC.
+ * - 0: open recent P25 calls screen.
+ *
+ * @return true if the key was consumed.
+ */
+static bool _ui_p25Keys(kbd_msg_t msg)
+{
+    if ((state.channel.mode != OPMODE_P25) || msg.long_press)
+        return false;
+
+    if (msg.keys & KEY_ESC) {
+        if (p25Status_stopCall(getTick())) {
+            p25Speech_drop();
+            return true;
+        }
+        return false;
+    }
+    if (msg.keys & KEY_HASH) {
+        if (p25Status_heldTg() != 0) {
+            p25Status_holdTg(0);
+        } else {
+            struct p25Status ps;
+            p25_getStatus(&ps);
+            uint16_t tg = 0;
+            const struct p25StatusCall *sc = p25_shownCall(&ps, getTick());
+            if (sc != NULL && sc->call.group && sc->call.tgid != 0)
+                tg = sc->call.tgid;
+            else if (ps.nRecent > 0 && ps.recent[0].call.group
+                     && ps.recent[0].call.tgid != 0)
+                tg = ps.recent[0].call.tgid;
+            if (tg != 0)
+                p25Status_holdTg(tg);
+        }
+        return true;
+    }
+    if (msg.keys & KEY_STAR) {
+        struct p25Status ps;
+        p25_getStatus(&ps);
+        uint16_t cur = (state.channel.p25.rxNac != 0)
+                           ? state.channel.p25.rxNac
+                           : state.settings.p25Nac;
+        state.channel.p25.rxNac = 0;
+        if (cur != 0)
+            state.settings.p25Nac = 0;
+        else if (ps.nacKnown)
+            state.settings.p25Nac = (uint16_t)((ps.nac & 0x0FFFu) + 1u);
+        _ui_p25ApplySettings();
+        return true;
+    }
+    if (msg.keys & KEY_0) {
+        ui_state.last_main_state = state.ui_screen;
+        ui_state.menu_selected = 0;
+        state.ui_screen = P25_RECENT;
+        return true;
+    }
+    return false;
+}
+#endif
+
+#ifdef CONFIG_YSF
+/* In ui_modes.c and ui_menu.c */
+extern void _ui_drawYsfRecent(ui_state_t *ui_state);
+extern void _ui_drawSettingsYsf(ui_state_t *ui_state);
+
+/**
+ * Push the effective YSF DG-ID filter to YsfStatus.
+ * Uses the channel's rxDgId when set, otherwise settings.ysfDgId.
+ */
+static void _ui_ysfApplySettings(void)
+{
+    struct ysfFilter f;
+    uint8_t dgId = (state.channel.mode == OPMODE_YSF
+                    && state.channel.ysf.rxDgId != 0)
+                       ? state.channel.ysf.rxDgId
+                       : state.settings.ysfDgId;
+    f.dgIdFilter = (dgId <= 99u) ? dgId : 0u;
+    ysf_setFilter(&f);
+}
+
+/**
+ * Change a YSF setting.
+ *
+ * @param item: enum settingsYsfItems.
+ * @param step: +1 or -1.
+ */
+static void _ui_changeYsfSetting(uint8_t item, int step)
+{
+    switch (item) {
+        case S_YSF_DGID:
+            state.settings.ysfDgId =
+                (uint8_t)((state.settings.ysfDgId + 100 + step) % 100);
+            if (state.channel.mode == OPMODE_YSF)
+                state.channel.ysf.rxDgId = 0;
+            break;
+#ifdef CONFIG_YSF_TX
+        case S_YSF_TX_DGID:
+            state.settings.ysfTxDgId =
+                (uint8_t)((ysfTx_dgId(state.settings.ysfTxDgId) + 100 + step)
+                          % 100);
+            return;
+        case S_YSF_POWER:
+            _ui_changeFmSetting(FM_POWER, step);
+            return;
+#endif
+        default:
+            return;
+    }
+    _ui_ysfApplySettings();
+}
+
+/**
+ * YSF keys on the main screens (called before KEY_ESC in VFO and MEM):
+ * - RED (ESC): skip active/hanging call; when idle, normal VFO/MEM switch.
+ * - *: toggle DG-ID lock between Any (00) and current/last heard DG-ID.
+ * - 0: open recent YSF calls screen.
+ *
+ * @return true if the key was consumed.
+ */
+static bool _ui_ysfKeys(kbd_msg_t msg)
+{
+    if ((state.channel.mode != OPMODE_YSF) || msg.long_press)
+        return false;
+
+    if (msg.keys & KEY_ESC) {
+        if (ysf_statusActive()) {
+            ysf_statusCallEnd(getTick(), true);
+            ysfSpeech_drop();
+            return true;
+        }
+        return false;
+    }
+    if (msg.keys & KEY_STAR) {
+        struct ysfStatus ys;
+        ysf_getStatus(&ys);
+        uint8_t cur = (state.channel.ysf.rxDgId != 0)
+                          ? state.channel.ysf.rxDgId
+                          : state.settings.ysfDgId;
+        state.channel.ysf.rxDgId = 0;
+        if (cur != 0) {
+            state.settings.ysfDgId = 0;
+        } else {
+            const struct ysfStatusCall *sc = ysf_shownCall(&ys, getTick());
+            uint8_t heard = 0;
+            if (sc != NULL && sc->call.dgId > 0u && sc->call.dgId <= 99u)
+                heard = sc->call.dgId;
+            else if (ys.lastDgId > 0u && ys.lastDgId <= 99u)
+                heard = ys.lastDgId;
+            else if (ys.nRecent > 0u && ys.recent[0].call.dgId > 0u
+                     && ys.recent[0].call.dgId <= 99u)
+                heard = ys.recent[0].call.dgId;
+            if (heard != 0)
+                state.settings.ysfDgId = heard;
+        }
+        _ui_ysfApplySettings();
+        return true;
+    }
+    if (msg.keys & KEY_0) {
+        ui_state.last_main_state = state.ui_screen;
+        ui_state.menu_selected = 0;
+        state.ui_screen = YSF_RECENT;
         return true;
     }
     return false;
@@ -2024,6 +2385,7 @@ static void _ui_fastCopyApply(bool *sync_rtx)
     }
     state.vfo_channel = state.channel;
     state.ui_screen = MAIN_VFO;
+    state.txDisable = false;
     *sync_rtx = true;
 }
 #endif
@@ -2131,12 +2493,13 @@ static int32_t _ui_memoryChannelOfMode(int32_t from, int dir, uint8_t mode)
 }
 
 /* Last memory channel used in each mode, -1 for none yet */
-static int16_t memoryIndexOfMode[OPMODE_NXDN + 1] = { -1, -1, -1, -1, -1,
-                                                    -1 };
+static int16_t memoryIndexOfMode[OPMODE_YSF + 1] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1
+};
 
 /* Last VFO of each mode: red keeps to the mode it is in, both ways */
-static channel_t vfoOfMode[OPMODE_NXDN + 1];
-static bool vfoOfModeSet[OPMODE_NXDN + 1];
+static channel_t vfoOfMode[OPMODE_YSF + 1];
+static bool vfoOfModeSet[OPMODE_YSF + 1];
 
 /**
  * The VFO to go back to from memory mode: the last one of the memory
@@ -2145,7 +2508,7 @@ static bool vfoOfModeSet[OPMODE_NXDN + 1];
 static void _ui_fsm_vfoOfMode(void)
 {
     uint8_t mode = state.channel.mode;
-    if((mode > OPMODE_NXDN) || (state.vfo_channel.mode == mode))
+    if((mode > OPMODE_YSF) || (state.vfo_channel.mode == mode))
         return;
 
     if(vfoOfModeSet[mode])
@@ -2156,7 +2519,15 @@ static void _ui_fsm_vfoOfMode(void)
 
     state.vfo_channel = state.channel;
     state.vfo_channel.name[0] = '\0';
+#ifdef CONFIG_P25
+    state.vfo_channel.rx_only =
+        (state.vfo_channel.mode == OPMODE_P25
+         && (state.vfo_channel.p25.flags & CHLIST_P25_CH_SITE) != 0)
+            ? 1
+            : 0;
+#else
     state.vfo_channel.rx_only = 0;
+#endif
 }
 
 /**
@@ -2171,7 +2542,7 @@ static int _ui_fsm_enterMemory(bool *sync_rtx)
 {
     uint8_t mode = state.channel.mode;
     int32_t from = state.channel_index;
-    if((mode <= OPMODE_NXDN) && (memoryIndexOfMode[mode] >= 0))
+    if((mode <= OPMODE_YSF) && (memoryIndexOfMode[mode] >= 0))
         from = memoryIndexOfMode[mode];
 
     int32_t idx = _ui_memoryChannelOfMode(from, 1, mode);
@@ -2192,7 +2563,7 @@ static int _ui_fsm_enterMemory(bool *sync_rtx)
  */
 static bool _ui_fsm_toModePlace(uint8_t from, uint8_t to, bool *sync_rtx)
 {
-    if((from > OPMODE_NXDN) || (to > OPMODE_NXDN))
+    if((from > OPMODE_YSF) || (to > OPMODE_YSF))
         return false;
 
     if(state.ui_screen == MAIN_MEM)
@@ -2202,7 +2573,59 @@ static bool _ui_fsm_toModePlace(uint8_t from, uint8_t to, bool *sync_rtx)
                                                      : 0;
         int32_t idx = _ui_memoryChannelOfMode(start, 1, to);
         if(idx < 0)
+        {
+#ifdef CONFIG_P25
+            if(to == OPMODE_P25)
+            {
+                /* Zero-programming VFO mode when no P25 channels exist */
+                if(vfoOfModeSet[to])
+                {
+                    state.channel = vfoOfMode[to];
+                }
+                else
+                {
+                    state.channel.mode = OPMODE_P25;
+                    state.channel.bandwidth = BW_12_5;
+                    state.channel.rx_only = 0;
+                    state.channel.name[0] = '\0';
+                    state.channel.tx_frequency = state.channel.rx_frequency;
+                    state.channel.p25.rxNac = 0;
+                    state.channel.p25.flags = 0;
+                    state.channel.p25.siteIdx = 0xFF;
+                }
+                state.vfo_channel = state.channel;
+                state.ui_screen = MAIN_VFO;
+                _ui_p25ApplySettings();
+                *sync_rtx = true;
+                return true;
+            }
+#endif
+#ifdef CONFIG_YSF
+            if(to == OPMODE_YSF)
+            {
+                /* Zero-programming VFO mode when no YSF channels exist */
+                if(vfoOfModeSet[to])
+                {
+                    state.channel = vfoOfMode[to];
+                }
+                else
+                {
+                    state.channel.mode = OPMODE_YSF;
+                    state.channel.bandwidth = BW_12_5;
+                    state.channel.rx_only = 0;
+                    state.channel.name[0] = '\0';
+                    state.channel.tx_frequency = state.channel.rx_frequency;
+                    memset(&state.channel.ysf, 0, sizeof(state.channel.ysf));
+                }
+                state.vfo_channel = state.channel;
+                state.ui_screen = MAIN_VFO;
+                _ui_ysfApplySettings();
+                *sync_rtx = true;
+                return true;
+            }
+#endif
             return false;
+        }
         return _ui_fsm_loadChannel((int16_t)idx, sync_rtx) != -1;
     }
 
@@ -2217,12 +2640,64 @@ static bool _ui_fsm_toModePlace(uint8_t from, uint8_t to, bool *sync_rtx)
         channel_t ch;
         int32_t idx = _ui_memoryChannelOfMode(0, 1, to);
         if((idx < 0) || (_ui_readMemoryChannel(idx, &ch) == -1))
+        {
+#ifdef CONFIG_P25
+            if(to == OPMODE_P25)
+            {
+                /* Stay in MAIN_VFO with zero-programming P25 defaults */
+                state.channel.mode = OPMODE_P25;
+                state.channel.bandwidth = BW_12_5;
+                state.channel.rx_only = 0;
+                state.channel.name[0] = '\0';
+                state.channel.tx_frequency = state.channel.rx_frequency;
+                state.channel.p25.rxNac = 0;
+                state.channel.p25.flags = 0;
+                state.channel.p25.siteIdx = 0xFF;
+                state.vfo_channel = state.channel;
+                _ui_p25ApplySettings();
+                *sync_rtx = true;
+                return true;
+            }
+#endif
+#ifdef CONFIG_YSF
+            if(to == OPMODE_YSF)
+            {
+                /* Stay in MAIN_VFO with zero-programming YSF defaults */
+                state.channel.mode = OPMODE_YSF;
+                state.channel.bandwidth = BW_12_5;
+                state.channel.rx_only = 0;
+                state.channel.name[0] = '\0';
+                state.channel.tx_frequency = state.channel.rx_frequency;
+                memset(&state.channel.ysf, 0, sizeof(state.channel.ysf));
+                state.vfo_channel = state.channel;
+                _ui_ysfApplySettings();
+                *sync_rtx = true;
+                return true;
+            }
+#endif
             return false;
+        }
         state.channel = ch;
         state.channel.name[0] = '\0';
+#ifdef CONFIG_P25
+        state.channel.rx_only =
+            (state.channel.mode == OPMODE_P25
+             && (state.channel.p25.flags & CHLIST_P25_CH_SITE) != 0)
+                ? 1
+                : 0;
+#else
         state.channel.rx_only = 0;
+#endif
     }
     state.vfo_channel = state.channel;
+#ifdef CONFIG_P25
+    if(state.channel.mode == OPMODE_P25)
+        _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+    if(state.channel.mode == OPMODE_YSF)
+        _ui_ysfApplySettings();
+#endif
     *sync_rtx = true;
     return true;
 }
@@ -2299,6 +2774,12 @@ static bool _ui_scanModeOk(uint8_t mode)
         #ifdef CONFIG_NXDN_RX
         case OPMODE_NXDN:
         #endif
+        #ifdef CONFIG_P25
+        case OPMODE_P25:
+        #endif
+        #ifdef CONFIG_YSF
+        case OPMODE_YSF:
+        #endif
             return true;
         default:
             return false;
@@ -2307,7 +2788,7 @@ static bool _ui_scanModeOk(uint8_t mode)
 
 /**
  * @return true while a call is heard: the squelch open in FM, a call
- * decoded in M17, DMR and NXDN.
+ * decoded in M17, DMR, NXDN, P25 and YSF.
  */
 static bool _ui_scanHeard(void)
 {
@@ -2331,6 +2812,14 @@ static bool _ui_scanHeard(void)
             nxdn_getStatus(&ns);
             return ns.current.active;
         }
+        #endif
+        #ifdef CONFIG_P25
+        case OPMODE_P25:
+            return p25Status_active();
+        #endif
+        #ifdef CONFIG_YSF
+        case OPMODE_YSF:
+            return ysf_statusActive();
         #endif
         default:
             return rtx_rxSquelchOpen();
@@ -2564,6 +3053,39 @@ static void _ui_scanTick(long long now, bool *sync_rtx)
 }
 #endif
 
+#if defined(CONFIG_SPECTRUM) || defined(CONFIG_APRS)
+/**
+ * A frequency typed on a menu row in edit mode (Band scope Center, APRS
+ * Custom): digits add up in new_rx_frequency, green takes it into *hz if
+ * the radio can tune it, red drops it.
+ */
+static void _ui_freqTypeKey(kbd_msg_t msg, uint32_t *hz)
+{
+    if(input_isNumberPressed(msg) && (ui_state.input_position < FREQ_DIGITS))
+    {
+        ui_state.input_position++;
+        ui_state.new_rx_frequency = _ui_freq_add_digit(
+            ui_state.new_rx_frequency, ui_state.input_position,
+            input_getPressedNumber(msg));
+    }
+    else if((msg.keys & KEY_ENTER)
+            && _ui_freq_check_limits(ui_state.new_rx_frequency))
+    {
+        *hz = ui_state.new_rx_frequency;
+        ui_state.edit_mode = false;
+    }
+    else if(msg.keys & KEY_ESC)
+        ui_state.edit_mode = false;
+}
+#endif
+
+#ifdef CONFIG_APRS
+/* In ui_modes.c */
+extern void _ui_drawAprsMenu(ui_state_t *ui_state);
+extern void _ui_drawAprsList(ui_state_t *ui_state);
+extern void _ui_drawAprsDetail(ui_state_t *ui_state);
+#endif
+
 #ifdef CONFIG_SPECTRUM
 /* In ui_modes.c */
 extern void _ui_drawSpectrum(ui_state_t *ui_state);
@@ -2598,7 +3120,7 @@ static void _ui_spectrumListen(bool *sync_rtx)
     state.channel.rx_frequency = ui_state.spec_cursor;
     state.channel.tx_frequency = ui_state.spec_cursor;
     *sync_rtx = true;
-    spectrum_hold(250);
+    spectrum_hold(300);
 }
 
 /* Open the view around spec_center, the cursor in the middle */
@@ -2613,6 +3135,8 @@ static void _ui_spectrumStart(bool *sync_rtx)
     if(ui_state.spec_cursor != state.channel.rx_frequency)
         _ui_spectrumListen(sync_rtx);
     state.ui_screen = SPECTRUM;
+    state.txDisable = true;
+    *sync_rtx = true;
 }
 
 /* Close the view: the radio back to the frequency it was on */
@@ -2670,12 +3194,36 @@ static void _ui_spectrumTune(bool *sync_rtx)
         return;
 
     if(ui_state.last_main_state == MAIN_MEM)
+    {
         state.channel = state.vfo_channel;
+    }
+    else
+    {
+        state.channel.rx_frequency = ui_state.spec_rx;
+        state.channel.tx_frequency = ui_state.spec_tx;
+    }
+    if(state.channel.mode != OPMODE_FM)
+    {
+#ifdef UI_MEMORY_BY_MODE
+        if(state.channel.mode < ARRAY_SIZE(vfoOfMode))
+        {
+            vfoOfMode[state.channel.mode] = state.channel;
+            vfoOfModeSet[state.channel.mode] = true;
+        }
+#endif
+        memset(&state.channel.fm, 0, sizeof(state.channel.fm));
+        state.channel.rxDcs = 0;
+        state.channel.txDcs = 0;
+        state.channel.rxDcsInv = 0;
+        state.channel.txDcsInv = 0;
+        state.channel.rx_only = 0;
+    }
     state.channel.mode = OPMODE_FM;
     state.channel.rx_frequency = hz;
     state.channel.tx_frequency = hz;
     state.vfo_channel = state.channel;
     state.ui_screen = MAIN_VFO;
+    state.txDisable = false;
     *sync_rtx = true;
 }
 
@@ -2731,6 +3279,8 @@ static void _ui_spectrumKey(kbd_msg_t msg, bool *sync_rtx)
         _ui_spectrumLeave(sync_rtx);
         state.ui_screen = ui_state.spec_from_menu ? SPECTRUM_MENU
                                                   : ui_state.last_main_state;
+        if(!ui_state.spec_from_menu)
+            state.txDisable = false;
     }
 }
 #endif
@@ -3465,6 +4015,9 @@ static void _ui_fsm_applyVfoFreq(bool *sync_rtx)
         tx = rx;
     state.channel.rx_frequency = rx;
     state.channel.tx_frequency = tx;
+#ifdef CONFIG_P25
+    _ui_p25VfoFreqChanged(&state.channel);
+#endif
     *sync_rtx = true;
     vp_announceFrequencies(rx, tx, vpqInit);
     vp_play();
@@ -3529,6 +4082,9 @@ static void _ui_fsm_insertVFONumber(kbd_msg_t msg, bool *sync_rtx)
             {
                 state.channel.rx_frequency = ui_state.new_rx_frequency;
                 state.channel.tx_frequency = ui_state.new_tx_frequency;
+#ifdef CONFIG_P25
+                _ui_p25VfoFreqChanged(&state.channel);
+#endif
                 *sync_rtx = true;
                 // play is called at end.
                 vp_announceFrequencies(state.channel.rx_frequency,
@@ -3795,6 +4351,12 @@ static const uint8_t uiModes[] = {
         #ifdef CONFIG_NXDN_RX
         OPMODE_NXDN,
         #endif
+        #ifdef CONFIG_P25
+        OPMODE_P25,
+        #endif
+        #ifdef CONFIG_YSF
+        OPMODE_YSF,
+        #endif
 };
 #define UI_MODE_COUNT (sizeof(uiModes) / sizeof(uiModes[0]))
 
@@ -3812,6 +4374,26 @@ static void _ui_setMode(uint8_t next, bool *sync_rtx,
     }
     #endif
     state.channel.mode = next;
+    if(state.ui_screen == MAIN_VFO)
+        state.channel.rx_only = 0;
+#ifdef CONFIG_P25
+    if(next == OPMODE_P25)
+    {
+        state.channel.bandwidth = BW_12_5;
+        state.channel.p25.rxNac = 0;
+        state.channel.p25.flags = 0;
+        state.channel.p25.siteIdx = 0xFF;
+        _ui_p25ApplySettings();
+    }
+#endif
+#ifdef CONFIG_YSF
+    if(next == OPMODE_YSF)
+    {
+        state.channel.bandwidth = BW_12_5;
+        memset(&state.channel.ysf, 0, sizeof(state.channel.ysf));
+        _ui_ysfApplySettings();
+    }
+#endif
     *sync_rtx = true;
     vp_announceRadioMode(state.channel.mode, queueFlags);
 }
@@ -3834,6 +4416,7 @@ static void _ui_cycleMode(bool *sync_rtx, enum vpQueueFlags queueFlags)
     {
         _ui_spectrumLeave(sync_rtx);
         state.ui_screen = ui_state.last_main_state;
+        state.txDisable = false;
     }
     #endif
     _ui_setMode(uiModes[(i + 1) % UI_MODE_COUNT], sync_rtx, queueFlags);
@@ -3865,6 +4448,15 @@ static void _ui_takeSettingsChange(bool *sync_rtx)
 #endif
 #ifdef CONFIG_NXDN_RX
     _ui_nxdnApplySettings();
+#endif
+#ifdef CONFIG_P25
+    _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+    _ui_ysfApplySettings();
+#endif
+#ifdef CONFIG_APRS
+    aprs_setFrequency(state.settings.aprsFreq);
 #endif
     *sync_rtx = true;
 }
@@ -3913,6 +4505,7 @@ static void _ui_takeModeRequest(bool txOngoing, bool *sync_rtx)
                                                                  : MAIN_VFO;
         ui_state.edit_mode = false;
         macro_menu = false;
+        state.txDisable = false;
     }
     _ui_chEntryCancel();
     #ifdef CONFIG_SCAN
@@ -4005,15 +4598,35 @@ static bool _ui_memNumberKeys(kbd_msg_t msg, bool *sync_rtx)
     // Released before its long press: type it
     if((memPendingKey != 0) && ((msg.keys & memPendingKey) == 0))
     {
-#ifdef UI_CALL_HISTORY
-        // 0 first, no channel number: the call history
         if((memPendingKey == KEY_0) && !typing)
         {
+#ifdef CONFIG_P25
+            if(state.channel.mode == OPMODE_P25)
+            {
+                memPendingKey = 0;
+                ui_state.last_main_state = state.ui_screen;
+                ui_state.menu_selected = 0;
+                state.ui_screen = P25_RECENT;
+                return true;
+            }
+#endif
+#ifdef CONFIG_YSF
+            if(state.channel.mode == OPMODE_YSF)
+            {
+                memPendingKey = 0;
+                ui_state.last_main_state = state.ui_screen;
+                ui_state.menu_selected = 0;
+                state.ui_screen = YSF_RECENT;
+                return true;
+            }
+#endif
+#ifdef UI_CALL_HISTORY
+            // 0 first, no channel number: the call history
             memPendingKey = 0;
             _ui_historyOpen();
             return true;
-        }
 #endif
+        }
         _ui_chEntryDigit(__builtin_ctz(memPendingKey), sync_rtx);
         memPendingKey = 0;
         typing = ui_state.ch_entry_digits > 0;
@@ -4321,6 +4934,10 @@ static void _ui_fsm_menuMacro(kbd_msg_t msg, bool *sync_rtx)
         {
             state.settings.sqlLevel -= 1;
             *sync_rtx = true;
+#ifdef CONFIG_SPECTRUM
+            if(state.ui_screen == SPECTRUM)
+                spectrum_hold(300);
+#endif
             vp_announceSquelch(state.settings.sqlLevel, queueFlags);
         }
     }
@@ -4338,6 +4955,10 @@ static void _ui_fsm_menuMacro(kbd_msg_t msg, bool *sync_rtx)
         {
             state.settings.sqlLevel += 1;
             *sync_rtx = true;
+#ifdef CONFIG_SPECTRUM
+            if(state.ui_screen == SPECTRUM)
+                spectrum_hold(300);
+#endif
             vp_announceSquelch(state.settings.sqlLevel, queueFlags);
         }
     }
@@ -4584,6 +5205,15 @@ void ui_init()
 #ifdef CONFIG_NXDN_RX
     _ui_nxdnApplySettings();
 #endif
+#ifdef CONFIG_P25
+    _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+    _ui_ysfApplySettings();
+#endif
+#ifdef CONFIG_APRS
+    aprs_setFrequency(state.settings.aprsFreq);
+#endif
 
     // Turned off on a memory channel: start on it again, the VFO kept
     state.vfo_channel = state.channel;
@@ -4753,8 +5383,19 @@ static bool _ui_repeatScreen()
         case DMR_RECENT:
         case SETTINGS_DMR:
 #endif
+#ifdef CONFIG_P25
+        case P25_RECENT:
+        case SETTINGS_P25:
+#endif
+#ifdef CONFIG_YSF
+        case YSF_RECENT:
+        case SETTINGS_YSF:
+#endif
 #ifdef UI_CALL_HISTORY
         case CALLS_MENU:
+#endif
+#ifdef CONFIG_SPECTRUM
+        case SPECTRUM:
 #endif
             return true;
         default:
@@ -4945,6 +5586,48 @@ static bool _ui_menuNumberRange(uint32_t *min, uint32_t *max, bool *zero)
                     return false;
             }
 #endif
+#ifdef CONFIG_P25
+        case SETTINGS_P25:
+            switch (ui_state.menu_selected)
+            {
+#ifdef CONFIG_P25_TX
+                case P25_S_TX_TG:
+                    *min = 1;
+                    *max = 65535;
+                    return true;
+                case P25_S_TX_ID:
+                    *min = 1;
+                    *max = 16777215;
+                    return true;
+                case P25_S_POWER:
+                    *min = 1;
+                    *max = 5;
+                    return true;
+#endif
+                default:
+                    return false;
+            }
+#endif
+#ifdef CONFIG_YSF
+        case SETTINGS_YSF:
+            switch (ui_state.menu_selected)
+            {
+                case S_YSF_DGID:
+                    *max = 99;
+                    return true;
+#ifdef CONFIG_YSF_TX
+                case S_YSF_TX_DGID:
+                    *max = 99;
+                    return true;
+                case S_YSF_POWER:
+                    *min = 1;
+                    *max = 5;
+                    return true;
+#endif
+                default:
+                    return false;
+            }
+#endif
         default:
             return false;
     }
@@ -5062,6 +5745,51 @@ static void _ui_menuNumberSet(uint32_t value, bool *sync_rtx)
             *sync_rtx = true;
             break;
 #endif
+#ifdef CONFIG_P25
+        case SETTINGS_P25:
+            switch (ui_state.menu_selected)
+            {
+#ifdef CONFIG_P25_TX
+                case P25_S_TX_TG:
+                    state.settings.p25TxTg = (uint16_t)value;
+                    break;
+                case P25_S_TX_ID:
+                    state.settings.p25TxId = value;
+                    break;
+                case P25_S_POWER:
+                    state.channel.power = _ui_powerFromTyped(value);
+                    break;
+#endif
+                default:
+                    return;
+            }
+            *sync_rtx = true;
+            break;
+#endif
+#ifdef CONFIG_YSF
+        case SETTINGS_YSF:
+            switch (ui_state.menu_selected)
+            {
+                case S_YSF_DGID:
+                    state.settings.ysfDgId = (uint8_t)value;
+                    if (state.channel.mode == OPMODE_YSF)
+                        state.channel.ysf.rxDgId = 0;
+                    _ui_ysfApplySettings();
+                    break;
+#ifdef CONFIG_YSF_TX
+                case S_YSF_TX_DGID:
+                    state.settings.ysfTxDgId = (uint8_t)value;
+                    break;
+                case S_YSF_POWER:
+                    state.channel.power = _ui_powerFromTyped(value);
+                    break;
+#endif
+                default:
+                    return;
+            }
+            *sync_rtx = true;
+            break;
+#endif
         default:
             break;
     }
@@ -5131,14 +5859,29 @@ void ui_updateFSM(bool *sync_rtx)
     // the low battery alert.
     bool txOngoing = platform_getPttStatus();
 #if !defined(PLATFORM_TTWRPLUS)
-    if ((!state.emergency) && (!txOngoing) && (state.charge <= 0))
+    // APRS transmits without PTT
+    if ((!state.emergency) && (!txOngoing)
+        && (rtx_getCurrentStatus().opStatus != TX) && (state.charge <= 0))
     {
         state.ui_screen = LOW_BAT;
         if(event.type == EVENT_KBD && event.payload)
         {
             state.ui_screen = MAIN_VFO;
             state.emergency = true;
+            state.txDisable = false;
+            *sync_rtx = true;
         }
+#ifdef CONFIG_SPECTRUM
+        if(spectrum_requested())
+            _ui_spectrumLeave(sync_rtx);
+#endif
+#ifdef CONFIG_APRS
+        if(aprs_requested())
+        {
+            aprs_stop();
+            *sync_rtx = true;
+        }
+#endif
         return;
     }
 #endif // PLATFORM_TTWRPLUS
@@ -5189,6 +5932,24 @@ void ui_updateFSM(bool *sync_rtx)
 
     _ui_takeModeRequest(txOngoing, sync_rtx);
     _ui_takeSettingsChange(sync_rtx);
+
+#ifdef CONFIG_SPECTRUM
+    // Band scope has the radio only on its screen: whatever left it (PTT,
+    // low battery, a mode request) stops the sweep and restores the channel
+    if(spectrum_requested() && (state.ui_screen != SPECTRUM))
+        _ui_spectrumLeave(sync_rtx);
+#endif
+
+#ifdef CONFIG_APRS
+    // APRS has the radio only on its screens: whatever left them (PTT, low
+    // battery, a side key function) gives the radio back to the channel
+    if(aprs_requested() && (state.ui_screen != APRS_LIST)
+       && (state.ui_screen != APRS_DETAIL))
+    {
+        aprs_stop();
+        *sync_rtx = true;
+    }
+#endif
 
     long long now = getTick();
     // Process pressed keys
@@ -5359,6 +6120,20 @@ void ui_updateFSM(bool *sync_rtx)
                     }
                     else
                     #endif
+                    #ifdef CONFIG_P25
+                    if(_ui_p25Keys(msg))
+                    {
+                        // P25 skip, TG hold, NAC lock, or recent calls
+                    }
+                    else
+                    #endif
+                    #ifdef CONFIG_YSF
+                    if(_ui_ysfKeys(msg))
+                    {
+                        // YSF skip, DG-ID lock, or recent calls
+                    }
+                    else
+                    #endif
                     #ifdef CONFIG_UI_FM_SCREEN
                     if(_ui_vfoNumberKeys(msg, sync_rtx))
                     {
@@ -5386,7 +6161,7 @@ void ui_updateFSM(bool *sync_rtx)
                         // Save VFO channel
                         state.vfo_channel = state.channel;
                         #ifdef UI_MEMORY_BY_MODE
-                        if(state.channel.mode <= OPMODE_NXDN)
+                        if(state.channel.mode <= OPMODE_YSF)
                         {
                             vfoOfMode[state.channel.mode] = state.channel;
                             vfoOfModeSet[state.channel.mode] = true;
@@ -5438,6 +6213,9 @@ void ui_updateFSM(bool *sync_rtx)
                         {
                             state.channel.rx_frequency += freq_steps[state.step_index];
                             state.channel.tx_frequency += freq_steps[state.step_index];
+#ifdef CONFIG_P25
+                            _ui_p25VfoFreqChanged(&state.channel);
+#endif
                             *sync_rtx = true;
                             vp_announceFrequencies(state.channel.rx_frequency,
                                                    state.channel.tx_frequency,
@@ -5452,6 +6230,9 @@ void ui_updateFSM(bool *sync_rtx)
                         {
                             state.channel.rx_frequency -= freq_steps[state.step_index];
                             state.channel.tx_frequency -= freq_steps[state.step_index];
+#ifdef CONFIG_P25
+                            _ui_p25VfoFreqChanged(&state.channel);
+#endif
                             *sync_rtx = true;
                             vp_announceFrequencies(state.channel.rx_frequency,
                                                    state.channel.tx_frequency,
@@ -5652,6 +6433,20 @@ void ui_updateFSM(bool *sync_rtx)
                     }
                     else
                     #endif
+                    #ifdef CONFIG_P25
+                    if(_ui_p25Keys(msg))
+                    {
+                        // P25 skip, TG hold, NAC lock, or recent calls
+                    }
+                    else
+                    #endif
+                    #ifdef CONFIG_YSF
+                    if(_ui_ysfKeys(msg))
+                    {
+                        // YSF skip, DG-ID lock, or recent calls
+                    }
+                    else
+                    #endif
                     #ifdef CONFIG_FAST_COPY
                     if(_ui_fastCopyKey(msg))
                     {
@@ -5670,13 +6465,21 @@ void ui_updateFSM(bool *sync_rtx)
                     {
                         #ifdef UI_MEMORY_BY_MODE
                         // Remembered for coming back in this mode
-                        if(state.channel.mode <= OPMODE_NXDN)
+                        if(state.channel.mode <= OPMODE_YSF)
                             memoryIndexOfMode[state.channel.mode] =
                                 state.channel_index;
                         _ui_fsm_vfoOfMode();
                         #endif
                         // Restore VFO channel
                         state.channel = state.vfo_channel;
+#ifdef CONFIG_P25
+                        if(state.channel.mode == OPMODE_P25)
+                            _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+                        if(state.channel.mode == OPMODE_YSF)
+                            _ui_ysfApplySettings();
+#endif
                         // Update RTX configuration
                         *sync_rtx = true;
                         // Switch to VFO screen
@@ -5795,6 +6598,48 @@ void ui_updateFSM(bool *sync_rtx)
                 }
                 break;
             #endif
+            #ifdef CONFIG_P25
+            // P25 recent calls: Up and Down scroll
+            case P25_RECENT:
+                if(msg.long_press)
+                    break;
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.menu_selected > 0)
+                        ui_state.menu_selected--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                {
+                    if(ui_state.menu_selected + 1 < p25Status_recentCount())
+                        ui_state.menu_selected++;
+                }
+                else if(msg.keys & (KEY_ESC | KEY_0 | KEY_ENTER))
+                {
+                    state.ui_screen = ui_state.last_main_state;
+                }
+                break;
+            #endif
+            #ifdef CONFIG_YSF
+            // YSF recent calls: Up and Down scroll
+            case YSF_RECENT:
+                if(msg.long_press)
+                    break;
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.menu_selected > 0)
+                        ui_state.menu_selected--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                {
+                    if(ui_state.menu_selected + 1 < ysf_statusRecentCount())
+                        ui_state.menu_selected++;
+                }
+                else if(msg.keys & (KEY_ESC | KEY_0 | KEY_ENTER))
+                {
+                    state.ui_screen = ui_state.last_main_state;
+                }
+                break;
+            #endif
             #ifdef CONFIG_SPECTRUM
             case SPECTRUM:
                 _ui_spectrumKey(msg, sync_rtx);
@@ -5804,24 +6649,7 @@ void ui_updateFSM(bool *sync_rtx)
                 if(msg.long_press)
                     break;
                 if(ui_state.edit_mode && (ui_state.menu_selected == 0))
-                {
-                    if(input_isNumberPressed(msg)
-                       && (ui_state.input_position < FREQ_DIGITS))
-                    {
-                        ui_state.input_position++;
-                        ui_state.new_rx_frequency = _ui_freq_add_digit(
-                            ui_state.new_rx_frequency, ui_state.input_position,
-                            input_getPressedNumber(msg));
-                    }
-                    else if((msg.keys & KEY_ENTER)
-                            && _ui_freq_check_limits(ui_state.new_rx_frequency))
-                    {
-                        ui_state.spec_center = ui_state.new_rx_frequency;
-                        ui_state.edit_mode = false;
-                    }
-                    else if(msg.keys & KEY_ESC)
-                        ui_state.edit_mode = false;
-                }
+                    _ui_freqTypeKey(msg, &ui_state.spec_center);
                 else if(ui_state.edit_mode)
                 {
                     int d = (msg.keys & (KEY_UP | KEY_RIGHT | KNOB_RIGHT)) ? 1
@@ -5844,8 +6672,6 @@ void ui_updateFSM(bool *sync_rtx)
                     _ui_menuDown(4);
                 else if((msg.keys & KEY_ENTER) && (ui_state.menu_selected == 3))
                 {
-                    if(state.channel.mode != OPMODE_FM)
-                        break;
                     ui_state.spec_from_menu = true;
                     _ui_spectrumStart(sync_rtx);
                 }
@@ -5857,6 +6683,101 @@ void ui_updateFSM(bool *sync_rtx)
                 }
                 else if(msg.keys & KEY_ESC)
                     _ui_menuBack(MENU_TOP);
+                break;
+            #endif
+            #ifdef CONFIG_APRS
+            // APRS: Frequency (a preset) cycled, Custom typed, Start
+            case APRS_MENU:
+                if(msg.long_press)
+                    break;
+                if(ui_state.edit_mode && (ui_state.menu_selected == 1))
+                {
+                    // Through a copy: settings_t is packed
+                    uint32_t hz = state.settings.aprsFreq;
+                    _ui_freqTypeKey(msg, &hz);
+                    state.settings.aprsFreq = hz;
+                    aprs_setFrequency(hz);
+                }
+                else if(ui_state.edit_mode)
+                {
+                    int d = (msg.keys & (KEY_UP | KEY_RIGHT | KNOB_RIGHT)) ? 1
+                          : (msg.keys & (KEY_DOWN | KEY_LEFT | KNOB_LEFT)) ? -1
+                          : 0;
+                    int n = aprs_nPresets;
+                    int i = _ui_aprsPreset();
+                    if(d != 0)
+                    {
+                        i = (i < 0) ? 0 : (i + n + d) % n;
+                        state.settings.aprsFreq = aprs_presets[i].freq;
+                        aprs_setFrequency(aprs_presets[i].freq);
+                    }
+                    if(msg.keys & (KEY_ENTER | KEY_ESC))
+                        ui_state.edit_mode = false;
+                }
+                else if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                    _ui_menuUp(3);
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                    _ui_menuDown(3);
+                else if((msg.keys & KEY_ENTER) && (ui_state.menu_selected == 2))
+                {
+                    aprs_start();
+                    *sync_rtx = true;
+                    ui_state.menu_selected = 0;
+                    state.ui_screen = APRS_LIST;
+                }
+                else if(msg.keys & KEY_ENTER)
+                {
+                    ui_state.edit_mode = true;
+                    ui_state.input_position = 0;
+                    ui_state.new_rx_frequency = 0;
+                }
+                else if(msg.keys & KEY_ESC)
+                    _ui_menuBack(MENU_TOP);
+                break;
+            // Stations heard, most recent first: green shows one, red stops
+            case APRS_LIST:
+                if(msg.long_press)
+                    break;
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.menu_selected > 0)
+                        ui_state.menu_selected--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                {
+                    if(ui_state.menu_selected + 1 < aprs_heardCount())
+                        ui_state.menu_selected++;
+                }
+                else if(msg.keys & KEY_ENTER)
+                {
+                    aprs_station_t st;
+                    if(aprs_heardGet(ui_state.menu_selected, &st))
+                    {
+                        memcpy(ui_state.aprs_call, st.call,
+                               sizeof(ui_state.aprs_call));
+                        ui_state.aprs_scroll = 0;
+                        state.ui_screen = APRS_DETAIL;
+                    }
+                }
+                else if(msg.keys & KEY_ESC)
+                {
+                    aprs_stop();
+                    *sync_rtx = true;
+                    ui_state.menu_selected = 2;
+                    state.ui_screen = APRS_MENU;
+                }
+                break;
+            // One station: up and down scroll, red back to the list
+            case APRS_DETAIL:
+                if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                {
+                    if(ui_state.aprs_scroll > 0)
+                        ui_state.aprs_scroll--;
+                }
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                    ui_state.aprs_scroll++;
+                else if(msg.keys & (KEY_ESC | KEY_ENTER))
+                    state.ui_screen = APRS_LIST;
                 break;
             #endif
             #ifdef CONFIG_FAST_COPY
@@ -5950,6 +6871,11 @@ void ui_updateFSM(bool *sync_rtx)
                             if(ui_state.spec_center == 0)
                                 ui_state.spec_center = state.channel.rx_frequency;
                             state.ui_screen = SPECTRUM_MENU;
+                            break;
+#endif
+#ifdef CONFIG_APRS
+                        case M_APRS:
+                            state.ui_screen = APRS_MENU;
                             break;
 #endif
 #ifdef CONFIG_TETRA
@@ -6197,6 +7123,16 @@ void ui_updateFSM(bool *sync_rtx)
 #ifdef CONFIG_NXDN_RX
                         case S_NXDN:
                             state.ui_screen = SETTINGS_NXDN;
+                            break;
+#endif
+#ifdef CONFIG_P25
+                        case S_P25:
+                            state.ui_screen = SETTINGS_P25;
+                            break;
+#endif
+#ifdef CONFIG_YSF
+                        case S_YSF:
+                            state.ui_screen = SETTINGS_YSF;
                             break;
 #endif
                         case S_ACCESSIBILITY:
@@ -6941,6 +7877,187 @@ void ui_updateFSM(bool *sync_rtx)
                     _ui_menuBack(MENU_SETTINGS);
                 break;
 #endif
+#ifdef CONFIG_P25
+            // P25 settings: Enter opens hex input for NAC / TX NAC, or Up/Down
+            // edits the selected setting
+            case SETTINGS_P25:
+                if(ui_state.edit_mode &&
+                   (ui_state.menu_selected == P25_S_NAC
+#ifdef CONFIG_P25_TX
+                    || ui_state.menu_selected == P25_S_TX_NAC
+#endif
+                   ))
+                {
+                    if(msg.keys & KEY_ENTER)
+                    {
+                        _ui_textInputConfirm(ui_state.new_callsign);
+                        if(strcmp(ui_state.new_callsign, "_") == 0)
+                            ui_state.new_callsign[0] = '\0';
+                        if(ui_state.new_callsign[0] == '\0')
+                        {
+                            if(ui_state.menu_selected == P25_S_NAC)
+                            {
+                                state.settings.p25Nac = 0;
+                                if(state.channel.mode == OPMODE_P25)
+                                    state.channel.p25.rxNac = 0;
+                                _ui_p25ApplySettings();
+                            }
+                        }
+                        else
+                        {
+                            char *endp = NULL;
+                            unsigned long v =
+                                strtoul(ui_state.new_callsign, &endp, 16);
+                            if(endp != ui_state.new_callsign && *endp == '\0'
+                               && v <= 0x0FFFu)
+                            {
+                                if(ui_state.menu_selected == P25_S_NAC)
+                                {
+                                    state.settings.p25Nac = (uint16_t)(v + 1u);
+                                    if(state.channel.mode == OPMODE_P25)
+                                        state.channel.p25.rxNac = 0;
+                                    _ui_p25ApplySettings();
+                                }
+#ifdef CONFIG_P25_TX
+                                else
+                                {
+                                    state.settings.p25TxNac =
+                                        (uint16_t)(v + 1u);
+                                }
+#endif
+                            }
+                        }
+                        ui_state.edit_mode = false;
+                        *sync_rtx = true;
+                    }
+                    else if(msg.keys & KEY_ESC)
+                    {
+                        ui_state.edit_mode = false;
+                    }
+                    else if(msg.keys & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT))
+                    {
+                        _ui_textInputDel(ui_state.new_callsign);
+                    }
+                    else if(input_isCharPressed(msg))
+                    {
+                        _ui_textInputKeypad(ui_state.new_callsign, 3, msg,
+                                            true);
+                    }
+                    break;
+                }
+                if(ui_state.edit_mode &&
+                   (msg.keys & (KEY_UP | KEY_DOWN | KNOB_LEFT | KNOB_RIGHT |
+                                KEY_LEFT | KEY_RIGHT)))
+                {
+                    int step = (msg.keys & (KEY_UP | KNOB_RIGHT | KEY_RIGHT))
+                             ? 1 : -1;
+                    _ui_changeP25Setting(ui_state.menu_selected, step);
+                    *sync_rtx = true;
+                }
+                else if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                    _ui_menuUp(settings_p25_num);
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                    _ui_menuDown(settings_p25_num);
+                else if(msg.keys & KEY_ENTER)
+                {
+                    ui_state.edit_mode = !ui_state.edit_mode;
+                    if(ui_state.edit_mode &&
+                       (ui_state.menu_selected == P25_S_NAC
+#ifdef CONFIG_P25_TX
+                        || ui_state.menu_selected == P25_S_TX_NAC
+#endif
+                       ))
+                    {
+                        _ui_textInputReset(ui_state.new_callsign,
+                                           sizeof(ui_state.new_callsign));
+                    }
+                }
+                else if(msg.keys & KEY_ESC)
+                    _ui_menuBack(MENU_SETTINGS);
+                break;
+#endif
+#ifdef CONFIG_YSF
+            // YSF settings: Enter, then Up / Down change the value, or keypad
+            // text input for Callsign and Radio ID.
+            case SETTINGS_YSF:
+#ifdef CONFIG_YSF_TX
+                if(ui_state.edit_mode &&
+                   (ui_state.menu_selected == S_YSF_CALLSIGN ||
+                    ui_state.menu_selected == S_YSF_RADIO_ID))
+                {
+                    uint8_t maxLen =
+                        (ui_state.menu_selected == S_YSF_CALLSIGN) ? 9 : 5;
+                    if(msg.keys & KEY_ENTER)
+                    {
+                        _ui_textInputConfirm(ui_state.new_callsign);
+                        if(strcmp(ui_state.new_callsign, "_") == 0)
+                            ui_state.new_callsign[0] = '\0';
+                        if(ui_state.new_callsign[0] != '\0')
+                        {
+                            if(ui_state.menu_selected == S_YSF_CALLSIGN)
+                            {
+                                strncpy(state.settings.callsign,
+                                        ui_state.new_callsign,
+                                        sizeof(state.settings.callsign) - 1);
+                                state.settings.callsign[sizeof(state.settings.callsign) - 1] = '\0';
+                            }
+                            else
+                            {
+                                strncpy(state.settings.ysfRadioId,
+                                        ui_state.new_callsign,
+                                        sizeof(state.settings.ysfRadioId) - 1);
+                                state.settings.ysfRadioId[sizeof(state.settings.ysfRadioId) - 1] = '\0';
+                            }
+                        }
+                        ui_state.edit_mode = false;
+                        *sync_rtx = true;
+                    }
+                    else if(msg.keys & KEY_ESC)
+                    {
+                        ui_state.edit_mode = false;
+                    }
+                    else if(msg.keys & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT))
+                    {
+                        _ui_textInputDel(ui_state.new_callsign);
+                    }
+                    else if(input_isCharPressed(msg))
+                    {
+                        _ui_textInputKeypad(ui_state.new_callsign, maxLen,
+                                            msg, true);
+                    }
+                    break;
+                }
+#endif
+                if(ui_state.edit_mode &&
+                   (msg.keys & (KEY_UP | KEY_DOWN | KNOB_LEFT | KNOB_RIGHT |
+                                KEY_LEFT | KEY_RIGHT)))
+                {
+                    int step = (msg.keys & (KEY_UP | KNOB_RIGHT | KEY_RIGHT))
+                             ? 1 : -1;
+                    _ui_changeYsfSetting(ui_state.menu_selected, step);
+                    *sync_rtx = true;
+                }
+                else if(msg.keys & KEY_UP || msg.keys & KNOB_LEFT)
+                    _ui_menuUp(settings_ysf_num);
+                else if(msg.keys & KEY_DOWN || msg.keys & KNOB_RIGHT)
+                    _ui_menuDown(settings_ysf_num);
+                else if(msg.keys & KEY_ENTER)
+                {
+                    ui_state.edit_mode = !ui_state.edit_mode;
+#ifdef CONFIG_YSF_TX
+                    if(ui_state.edit_mode &&
+                       (ui_state.menu_selected == S_YSF_CALLSIGN ||
+                        ui_state.menu_selected == S_YSF_RADIO_ID))
+                    {
+                        _ui_textInputReset(ui_state.new_callsign,
+                                           sizeof(ui_state.new_callsign));
+                    }
+#endif
+                }
+                else if(msg.keys & KEY_ESC)
+                    _ui_menuBack(MENU_SETTINGS);
+                break;
+#endif
             case SETTINGS_RESET2DEFAULTS:
                 if(! ui_state.edit_mode){
                     //require a confirmation ENTER, then another
@@ -6963,6 +8080,15 @@ void ui_updateFSM(bool *sync_rtx)
 #endif
 #ifdef CONFIG_DMR_RX
                         _ui_dmrApplySettings();
+#endif
+#ifdef CONFIG_P25
+                        _ui_p25ApplySettings();
+#endif
+#ifdef CONFIG_YSF
+                        _ui_ysfApplySettings();
+#endif
+#ifdef CONFIG_APRS
+                        aprs_setFrequency(state.settings.aprsFreq);
 #endif
                         _ui_menuBack(MENU_SETTINGS);
                     }
@@ -7046,6 +8172,16 @@ void ui_updateFSM(bool *sync_rtx)
             for(int i = 0; i < 3; i++)
                 tetraCall = tetraCall || ds.slot[i].active;
         }
+        #endif
+        #ifdef CONFIG_P25
+        // So does a P25 call
+        if(state.channel.mode == OPMODE_P25)
+            tetraCall = tetraCall || p25Status_active();
+        #endif
+        #ifdef CONFIG_YSF
+        // So does a YSF call
+        if(state.channel.mode == OPMODE_YSF)
+            tetraCall = tetraCall || ysf_statusActive();
         #endif
 
         bool watching = false;
@@ -7157,6 +8293,22 @@ bool ui_updateGUI()
             _ui_drawSettingsNxdn(&ui_state);
             break;
 #endif
+#ifdef CONFIG_P25
+        case P25_RECENT:
+            _ui_drawP25Recent(&ui_state);
+            break;
+        case SETTINGS_P25:
+            _ui_drawSettingsP25(&ui_state);
+            break;
+#endif
+#ifdef CONFIG_YSF
+        case YSF_RECENT:
+            _ui_drawYsfRecent(&ui_state);
+            break;
+        case SETTINGS_YSF:
+            _ui_drawSettingsYsf(&ui_state);
+            break;
+#endif
 #ifdef CONFIG_FAST_COPY
         case FAST_COPY:
             _ui_drawFastCopy(&ui_state);
@@ -7168,6 +8320,17 @@ bool ui_updateGUI()
             break;
         case SPECTRUM_MENU:
             _ui_drawSpectrumMenu(&ui_state);
+            break;
+#endif
+#ifdef CONFIG_APRS
+        case APRS_MENU:
+            _ui_drawAprsMenu(&ui_state);
+            break;
+        case APRS_LIST:
+            _ui_drawAprsList(&ui_state);
+            break;
+        case APRS_DETAIL:
+            _ui_drawAprsDetail(&ui_state);
             break;
 #endif
         // Flash backup and restore screen

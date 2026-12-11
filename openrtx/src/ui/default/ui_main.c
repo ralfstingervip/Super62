@@ -16,6 +16,12 @@
 #include "core/utils.h"
 #include "ui/utils.h"
 #include "rtx/rtx.h"
+#ifdef CONFIG_P25
+#include "protocols/P25/P25Status.h"
+#endif
+#ifdef CONFIG_YSF
+#include "protocols/YSF/YsfStatus.h"
+#endif
 
 /* Room left on the top bar between its left part (status, lock) and its
  * right part (signal, battery), set by _ui_drawMainTop() */
@@ -1320,6 +1326,14 @@ static const char *_ui_callModeName(uint8_t mode)
             return "M17";
         case OPMODE_NXDN:
             return "NXDN";
+#ifdef CONFIG_P25
+        case OPMODE_P25:
+            return "P25";
+#endif
+#ifdef CONFIG_YSF
+        case OPMODE_YSF:
+            return "YSF";
+#endif
         default:
             return "TETRA";
     }
@@ -2300,6 +2314,55 @@ void _ui_drawMainTop(ui_state_t * ui_state)
     if (tgPrefix != NULL)
         _ui_tetraTopText(tgPrefix, tgName, tgColor);
 #endif
+#ifdef CONFIG_P25
+    if (last_state.channel.mode == OPMODE_P25) {
+        char p25Top[24] = "";
+        color_t p25Col = { 110, 220, 110, 255 };
+        uint16_t held = p25Status_heldTg();
+        uint16_t effNac = (last_state.channel.p25.rxNac != 0)
+                              ? last_state.channel.p25.rxNac
+                              : last_state.settings.p25Nac;
+        if (held != 0) {
+            snprintf(p25Top, sizeof(p25Top), "Hold %u", (unsigned)held);
+            p25Col = yellow_fab413;
+        } else if (effNac != 0) {
+            snprintf(p25Top, sizeof(p25Top), "NAC %03X",
+                     (unsigned)((effNac - 1u) & 0x0FFFu));
+        }
+        if (p25Top[0] != '\0') {
+            uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, p25Top);
+            int x = ((int)CONFIG_SCREEN_WIDTH - w) / 2;
+            if (x + w > (int)topFreeRight - 5)
+                x = (int)topFreeRight - 5 - w;
+            if (x < (int)topFreeLeft + 2)
+                x = (int)topFreeLeft + 2;
+            point_t pos = { (uint16_t)x, (uint16_t)(layout.top_pos.y - 2) };
+            gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, p25Col, "%s",
+                      p25Top);
+        }
+    }
+#endif
+#ifdef CONFIG_YSF
+    if (last_state.channel.mode == OPMODE_YSF) {
+        uint8_t effDg = (last_state.channel.ysf.rxDgId != 0)
+                            ? last_state.channel.ysf.rxDgId
+                            : last_state.settings.ysfDgId;
+        if (effDg != 0 && effDg <= 99u) {
+            char ysfTop[16];
+            color_t ysfCol = { 110, 220, 110, 255 };
+            snprintf(ysfTop, sizeof(ysfTop), "DG %02u", (unsigned)effDg);
+            uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, ysfTop);
+            int x = ((int)CONFIG_SCREEN_WIDTH - w) / 2;
+            if (x + w > (int)topFreeRight - 5)
+                x = (int)topFreeRight - 5 - w;
+            if (x < (int)topFreeLeft + 2)
+                x = (int)topFreeLeft + 2;
+            point_t pos = { (uint16_t)x, (uint16_t)(layout.top_pos.y - 2) };
+            gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, ysfCol, "%s",
+                      ysfTop);
+        }
+    }
+#endif
 #if CONFIG_SCREEN_HEIGHT <= 127
     if (ui_state->input_locked == true)
       gfx_drawSymbol(layout.top_pos, layout.top_symbol_size, TEXT_ALIGN_LEFT,
@@ -2627,9 +2690,15 @@ extern void _ui_drawDmrMain(ui_state_t *ui_state, bool memory);
 #ifdef CONFIG_NXDN_RX
 extern void _ui_drawNxdnMain(ui_state_t *ui_state, bool memory);
 #endif
+#ifdef CONFIG_P25
+extern void _ui_drawP25Main(ui_state_t *ui_state, bool memory);
+#endif
+#ifdef CONFIG_YSF
+extern void _ui_drawYsfMain(ui_state_t *ui_state, bool memory);
+#endif
 
 /**
- * Main screens drawn by ui_modes.c: FM, M17 and DMR.
+ * Main screens drawn by ui_modes.c: FM, M17, DMR, NXDN, P25 and YSF.
  *
  * @return true if drawn.
  */
@@ -2650,6 +2719,16 @@ static bool _ui_drawModeMain(ui_state_t *ui_state, bool memory)
         #ifdef CONFIG_NXDN_RX
         case OPMODE_NXDN:
             _ui_drawNxdnMain(ui_state, memory);
+            return true;
+        #endif
+        #ifdef CONFIG_P25
+        case OPMODE_P25:
+            _ui_drawP25Main(ui_state, memory);
+            return true;
+        #endif
+        #ifdef CONFIG_YSF
+        case OPMODE_YSF:
+            _ui_drawYsfMain(ui_state, memory);
             return true;
         #endif
         #if defined(CONFIG_UI_FM_SCREEN) && defined(CONFIG_M17)

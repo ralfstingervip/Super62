@@ -150,8 +150,33 @@ typedef struct
     uint8_t  nxdnTxRan;           // RAN sent + 1, 0 for RAN 1
     uint16_t nxdnTxTg;            // Talkgroup called, 0 for 1
     uint16_t nxdnTxId;            // This radio's unit ID, 0 for 1
+    /* APRS, in every build; zero means the default */
+    uint32_t aprsFreq;            // APRS frequency, Hz, 0 for 145.175 MHz
+    /* P25 Phase 1, in every build; zero means the default */
+    uint16_t p25Nac;               /* 0 = Any, else NAC + 1 (1..4096) */
+    uint8_t  p25NoFollow   : 1,    /* 0 = follow trunk grants, 1 = stay on CC */
+             p25ShowEnc    : 1,    /* 0 = skip encrypted calls, 1 = show ENC */
+             _p25Reserved  : 6;
+    /* YSF, in every build; zero means the default */
+    uint8_t  ysfDgId;              /* 0 = Any (DG-ID 00), 1..99 = match DG-ID */
+    uint8_t  _ysfReserved;
+    /* P25 Phase 1 transmission, in every build; zero means the default */
+    uint16_t p25TxNac;             /* TX NAC + 1, 0 for 0x293 */
+    uint16_t p25TxTg;              /* TX talkgroup, 0 for 10 (Pi-Star parrot) */
+    uint32_t p25TxId;              /* TX radio ID (24-bit), 0 = dmrTxId/1 */
+    /* YSF transmission, in every build; zero means the default */
+    uint8_t  ysfTxDgId;            /* TX DG-ID 0..99 (default 00) */
+    char     ysfRadioId[6];        /* 5-char YSF Radio ID + NUL, "" = "00001" */
 }
 __attribute__((packed)) settings_t;
+
+#ifdef __cplusplus
+static_assert(sizeof(settings_t) <= 254,
+              "settings_t exceeds eeep 254-byte record limit");
+#else
+_Static_assert(sizeof(settings_t) <= 254,
+               "settings_t exceeds eeep 254-byte record limit");
+#endif
 
 
 static const settings_t default_settings =
@@ -237,6 +262,18 @@ static const settings_t default_settings =
     0,                            // NXDN RAN 1 sent
     0,                            // NXDN talkgroup 1 called
     0,                            // NXDN unit ID 1
+    0,                            // APRS on 145.175 MHz
+    0,                            // P25 any NAC
+    0,                            // P25 follow trunk grants
+    0,                            // P25 skip encrypted calls
+    0,                            // not used
+    0,                            // YSF any DG-ID
+    0,                            // not used
+    0,                            // P25 TX NAC 0x293
+    0,                            // P25 TX talkgroup default
+    0,                            // P25 TX radio ID default
+    0,                            // YSF TX DG-ID 00
+    "",                           // YSF Radio ID default ("00001")
 };
 
 #endif /* SETTINGS_H */

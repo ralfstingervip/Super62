@@ -232,6 +232,39 @@ __attribute__((packed)) m17Contact_t; // 6B
 
 
 /******************************************************************************
+ *                         P25 MODE                                           *
+ ******************************************************************************/
+
+/**
+ * Data structure containing P25-specific channel information.
+ */
+typedef struct
+{
+    uint16_t rxNac;             //< 0 = Any, else NAC + 1 (1..4096)
+    uint8_t  flags;             //< P25 channel flags (bit 0: trunked site)
+    uint8_t  siteIdx;           //< Site index in "P25X" (0xFF = none)
+}
+__attribute__((packed)) p25Info_t; // 4B
+
+
+
+/******************************************************************************
+ *                         YSF MODE                                           *
+ ******************************************************************************/
+
+/**
+ * Data structure containing YSF-specific channel information.
+ */
+typedef struct
+{
+    uint8_t rxDgId;             //< 0 = Any (DG-ID 00), 1..99 = match DG-ID
+    uint8_t _pad[3];
+}
+__attribute__((packed)) ysfInfo_t; // 4B
+
+
+
+/******************************************************************************
  *                         COMMON DATA STRUCTURES                             *
  ******************************************************************************/
 
@@ -280,6 +313,8 @@ typedef struct
         fmInfo_t  fm;              //< Information block for FM channels
         dmrInfo_t dmr;             //< Information block for DMR channels
         m17Info_t m17;             //< Information block for M17 channels
+        p25Info_t p25;             //< Information block for P25 channels
+        ysfInfo_t ysf;             //< Information block for YSF channels
     };
 }
 __attribute__((packed)) channel_t; // 59B

@@ -35,6 +35,10 @@ openrtx_def += {'FONT_UBUNTU_REGULAR': ''}
 
 openrtx_src = ['openrtx/src/core/state.c',
                'openrtx/src/core/spectrum.c',
+               'openrtx/src/core/aprs.c',
+               'openrtx/src/rtx/OpMode_APRS.cpp',
+               'openrtx/src/protocols/APRS/Afsk.c',
+               'openrtx/src/protocols/APRS/Ax25.c',
                'openrtx/src/core/threads.c',
                'openrtx/src/core/battery.c',
                'openrtx/src/core/graphics.c',
@@ -61,6 +65,8 @@ openrtx_src = ['openrtx/src/core/state.c',
                'openrtx/src/rtx/rtx.cpp',
                'openrtx/src/rtx/OpMode_FM.cpp',
                'openrtx/src/rtx/OpMode_M17.cpp',
+               'openrtx/src/rtx/OpMode_P25.cpp',
+               'openrtx/src/rtx/OpMode_YSF.cpp',
                'openrtx/src/protocols/M17/DSP.cpp',
                'openrtx/src/protocols/M17/Golay.cpp',
                'openrtx/src/protocols/M17/MetaText.cpp',
@@ -69,7 +75,20 @@ openrtx_src = ['openrtx/src/core/state.c',
                'openrtx/src/protocols/M17/Demodulator.cpp',
                'openrtx/src/protocols/M17/FrameEncoder.cpp',
                'openrtx/src/protocols/M17/FrameDecoder.cpp',
-               'openrtx/src/protocols/M17/LinkSetupFrame.cpp']
+               'openrtx/src/protocols/M17/LinkSetupFrame.cpp',
+               'openrtx/src/protocols/P25/P25Fec.c',
+               'openrtx/src/protocols/P25/P25Demod.c',
+               'openrtx/src/protocols/P25/P25Link.c',
+               'openrtx/src/protocols/P25/P25Trunk.c',
+               'openrtx/src/protocols/P25/P25Status.c',
+               'openrtx/src/protocols/P25/P25Speech.c',
+               'openrtx/src/protocols/P25/P25Tx.c',
+               'openrtx/src/protocols/YSF/YsfFec.c',
+               'openrtx/src/protocols/YSF/YsfDemod.c',
+               'openrtx/src/protocols/YSF/YsfLink.c',
+               'openrtx/src/protocols/YSF/YsfStatus.c',
+               'openrtx/src/protocols/YSF/YsfSpeech.c',
+               'openrtx/src/protocols/YSF/YsfTx.c']
 
 openrtx_inc = ['openrtx/include', 'platform']
 
@@ -1276,6 +1295,17 @@ gfx_text_test = executable('gfx_text_test',
                             sources : unit_test_src + ['tests/unit/gfx_text.cpp'],
                             kwargs  : unit_test_opts)
 
+# APRS modem, AX.25, parser and core state: built on its own
+aprs_test = executable('aprs_test',
+                       sources : ['openrtx/src/protocols/APRS/Afsk.c',
+                                  'openrtx/src/protocols/APRS/Ax25.c',
+                                  'openrtx/src/core/aprs.c',
+                                  'platform/mcu/x86_64/drivers/delays.c',
+                                  'tests/unit/aprs.cpp'],
+                       kwargs  : unit_test_opts + {
+                           'c_args'   : linux_c_args + ['-DCONFIG_APRS'],
+                           'cpp_args' : linux_cpp_args + ['-DCONFIG_APRS']})
+
 # TETRA call following: hardware and libtetra independent, built on its own
 tetra_follow_test = executable('tetra_follow_test',
                                sources : ['openrtx/src/protocols/TETRA/TetraFollow.c',
@@ -1311,15 +1341,16 @@ tetra_filter_test = executable('tetra_filter_test',
 # The same tests again on channel list images (core/chlist.h) built by
 # scripts/chlist.py from the same lists: the image must give the same
 # channels, names and filters as the list built in
-chlist_py = find_program('scripts/chlist.py')
+python3 = find_program('python3')
+chlist_py = meson.current_source_dir() / 'scripts/chlist.py'
 tetra_ids_image = custom_target('tetra_ids_image',
                                 input   : tetra_ids_list,
                                 output  : 'tetra_ids_list.bin',
-                                command : [chlist_py, '@INPUT@', '-o', '@OUTPUT@'])
+                                command : [python3, chlist_py, '@INPUT@', '-o', '@OUTPUT@'])
 cps_builtin_image = custom_target('cps_builtin_image',
                                   input   : cps_builtin_list,
                                   output  : 'cps_builtin_list.bin',
-                                  command : [chlist_py, '@INPUT@', '-o', '@OUTPUT@'])
+                                  command : [python3, chlist_py, '@INPUT@', '-o', '@OUTPUT@'])
 chlist_c_args = linux_c_args + ['-DCONFIG_CHLIST']
 ids_image_args = linux_cpp_args + ['-DCONFIG_CHLIST',
                  '-DCHLIST_IMAGE="' + tetra_ids_image.full_path() + '"']
@@ -1410,6 +1441,29 @@ nxdn_rx_test = executable('nxdn_rx_test',
                                      'tests/unit/nxdn_rx.cpp'],
                           kwargs  : unit_test_opts)
 
+# P25 Phase 1 receiver & transmitter: FEC, C4FM, link layer, trunking, status
+p25_test = executable('p25_test',
+                      sources : ['openrtx/src/protocols/P25/P25Fec.c',
+                                 'openrtx/src/protocols/P25/P25Demod.c',
+                                 'openrtx/src/protocols/P25/P25Link.c',
+                                 'openrtx/src/protocols/P25/P25Trunk.c',
+                                 'openrtx/src/protocols/P25/P25Status.c',
+                                 'openrtx/src/protocols/P25/P25Tx.c',
+                                 'tests/unit/p25.cpp'],
+                      kwargs  : unit_test_opts + {
+                          'c_args'   : linux_c_args + ['-DCONFIG_P25_TRUNK'],
+                          'cpp_args' : linux_cpp_args + ['-DCONFIG_P25_TRUNK']})
+
+# YSF receiver & transmitter: FEC, C4FM, link layer, status
+ysf_test = executable('ysf_test',
+                      sources : ['openrtx/src/protocols/YSF/YsfFec.c',
+                                 'openrtx/src/protocols/YSF/YsfDemod.c',
+                                 'openrtx/src/protocols/YSF/YsfLink.c',
+                                 'openrtx/src/protocols/YSF/YsfStatus.c',
+                                 'openrtx/src/protocols/YSF/YsfTx.c',
+                                 'tests/unit/ysf.cpp'],
+                      kwargs  : unit_test_opts)
+
 tetra_focus_test = executable('tetra_focus_test',
                               sources : ['openrtx/src/protocols/TETRA/TetraFocus.c',
                                          'tests/unit/tetra_focus.cpp'],
@@ -1450,6 +1504,7 @@ test('M17 Packet Frame Test', m17_packet_test)
 test('DSP Oversampling Test', dsp_oversampling_test)
 test('GFX Text Test',        gfx_text_test)
 test('TETRA Follow Test',    tetra_follow_test)
+test('APRS Test',            aprs_test)
 test('CPS Builtin Test',     cps_builtin_test)
 test('TETRA IDs Test',       tetra_ids_test)
 test('TETRA Filter Test',    tetra_filter_test)
@@ -1467,6 +1522,8 @@ test('TETRA Log Test',       tetra_log_test)
 test('TETRA Focus Test',     tetra_focus_test)
 test('DMR Receive Test',     dmr_rx_test)
 test('NXDN Receive Test',    nxdn_rx_test)
+test('P25 Receive Test',     p25_test)
+test('YSF Receive Test',     ysf_test)
 test('M17 Baseband Replay Test', m17_replay_test, timeout : 120) # ~40 s in CI with coverage
 
 # TETRA receive chain on a synthetic cell: libtetra's signal generator,

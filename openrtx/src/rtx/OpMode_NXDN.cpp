@@ -9,6 +9,7 @@
 #ifdef __ZEPHYR__
 #include <zephyr/kernel.h>
 #endif
+#include "hwconfig.h"
 #include "interfaces/audio.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
@@ -385,6 +386,7 @@ static bool txEnding;     /* TX_REL next */
 static bool txDone;       /* TX_REL built */
 static long long txFinishStart;
 static long long txStart;
+static uint32_t txFreq;
 static pathId txPath = -1;
 static streamId txStream = -1;
 static stream_sample_t *txIdle;
@@ -406,10 +408,16 @@ static bool txKeyed(const rtxStatus_t *rtx)
     return ptt || vox;
 }
 
+static bool txFailed;
+
 /** @return true if PTT or VOX asks for a transmission allowed here */
 static bool txWanted(const rtxStatus_t *rtx)
 {
-    return txKeyed(rtx) && !rtx->txDisable && !trunk.ccSeen && !trunk.away;
+    bool keyed = txKeyed(rtx);
+    if (!keyed)
+        txFailed = false;
+    return keyed && !txFailed && !rtx->txDisable && !trunk.ccSeen
+        && !trunk.away;
 }
 
 /** Start a call: the transmitter on, the modulator's output stream open */
@@ -419,7 +427,7 @@ static bool txBegin(const rtxStatus_t *rtx)
     for (size_t i = 0; i < M17::rrc_taps_48k.size(); i += DMR_MOD_SPS)
         dc += M17::rrc_taps_48k[i];
     float outer = 3.0f * M17_RRC_GAIN * dc * NXDN_OVER_M17;
-#if defined(PLATFORM_C62)
+#ifdef CONFIG_TX_BASEBAND_INVERT
     /* The modulator inverts, as for M17 and DMR */
     outer = -outer;
 #endif
@@ -437,8 +445,11 @@ static bool txBegin(const rtxStatus_t *rtx)
     txEnding = false;
     txDone = false;
     txStart = getTick();
+    txFreq = rtx->txFrequency;
 
     memset(dmrTxBuffer, 0, sizeof(dmrTxBuffer));
+    /* Release shared PSRAM speech stack/DTCM before starting TX encoder */
+    dmrSpeech_stop();
     bool voice = dmrTxVoice_start();
     radio_enableTx();
     txPath = audioPath_request(SOURCE_MCU, SINK_RTX, PRIO_TX);
@@ -450,6 +461,8 @@ static bool txBegin(const rtxStatus_t *rtx)
     if (txStream < 0)
         return false;
     txIdle = outputStream_getIdleBuffer(txStream);
+    if (txIdle == NULL)
+        return false;
     NLOG("nxdn tx on %lu.%05lu: TG %u from %u, RAN %u, %s",
          (unsigned long)(rtx->txFrequency / 1000000),
          (unsigned long)(rtx->txFrequency % 1000000 / 10), txCall.dst,
@@ -466,6 +479,7 @@ static void txEnd(void)
         audioPath_release(txPath);
     txStream = -1;
     txPath = -1;
+    txIdle = NULL;
     radio_disableRtx();
     dmrTxVoice_stop();
     uint32_t frames, underruns, encodeUs;
@@ -531,8 +545,11 @@ static bool txNext(const rtxStatus_t *rtx)
 {
     if (txHalf == 0 && !txNextFrame(rtx))
         return false;
+    if (txIdle == NULL)
+        return false;
     nxdnMod_period(&txMod, &txFrame[192 * txHalf], txIdle);
-    outputStream_sync(txStream, true);
+    if (!outputStream_sync(txStream, true))
+        return false;
     txIdle = outputStream_getIdleBuffer(txStream);
     txHalf ^= 1;
     return true;
@@ -611,6 +628,9 @@ void OpMode_NXDN::enable()
     homeFreq = 0;
     reset();
     startRx = true;
+#ifdef CONFIG_NXDN_TX
+    txFailed = false;
+#endif
     dmrSpeech_setMode(OPMODE_NXDN);
     dmrSpeech_start();
 #ifdef __ZEPHYR__
@@ -628,6 +648,17 @@ void OpMode_NXDN::enable()
 void OpMode_NXDN::disable()
 {
     startRx = false;
+    startTx = false;
+#ifdef CONFIG_NXDN_TX
+    txFailed = false;
+    if (txStream >= 0 || txPath >= 0) {
+        txEnd();
+        platform_ledOff(RED);
+    }
+#ifdef CONFIG_VOX
+    dmrTxVoxOff();
+#endif
+#endif
 #ifdef __ZEPHYR__
     if (rxPrioRaised) {
         k_thread_priority_set(k_current_get(), rxPrio);
@@ -637,9 +668,6 @@ void OpMode_NXDN::disable()
     dmrSpeech_stop();
     stopSampling();
     radio_disableRtx();
-#if defined(CONFIG_NXDN_TX) && defined(CONFIG_VOX)
-    dmrTxVoxOff();
-#endif
     platform_ledOff(GREEN);
     nxdnLink_reset(&receiver);
     nxdnStatus_reset(0);
@@ -876,15 +904,30 @@ void OpMode_NXDN::update(rtxStatus_t *const rtx, const bool newCfg)
                 platform_ledOn(RED);
                 if (!txBegin(rtx)) {
                     NLOG("nxdn tx: no output stream");
+                    txFailed = true;
                     txEnd();
+                    dmrSpeech_setMode(OPMODE_NXDN);
+                    dmrSpeech_start();
                     platform_ledOff(RED);
                     rtx->opStatus = OFF;
                     startRx = true;
                     return;
                 }
             }
+            if (rtx->txDisable || (newCfg && rtx->txFrequency != txFreq)) {
+                txFailed = true;
+                txEnd();
+                dmrSpeech_setMode(OPMODE_NXDN);
+                dmrSpeech_start();
+                platform_ledOff(RED);
+                rtx->opStatus = OFF;
+                startRx = true;
+                return;
+            }
             if (!txNext(rtx)) {
                 txEnd();
+                dmrSpeech_setMode(OPMODE_NXDN);
+                dmrSpeech_start();
                 platform_ledOff(RED);
                 rtx->opStatus = OFF;
                 startRx = true;

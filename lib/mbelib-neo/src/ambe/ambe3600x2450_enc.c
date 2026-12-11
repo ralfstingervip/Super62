@@ -72,10 +72,20 @@
 #define AMBE2450_ENC_MAG_SCALE 1.06f
 
 struct mbe_ambe2450_encoder {
+#ifdef MBE_OPENRTX
+    struct mbe_encoder_frontend* fe;
+#else
     struct mbe_encoder_frontend fe;
+#endif
     unsigned char bands_prev[MBE_ANALYSIS_BANDS]; /* last voice frame's band decisions, eq 37 */
     struct mbe_tone_tracker tones;
 };
+
+#ifdef MBE_OPENRTX
+#define AMBE_FE(enc) ((enc)->fe)
+#else
+#define AMBE_FE(enc) (&(enc)->fe)
+#endif
 
 static const struct ambe_enc_tables ambe2450_enc_tables = {
     .dg = AmbeDg,
@@ -103,7 +113,7 @@ mbe_ambe2450EncoderReset(mbe_ambe2450_encoder* enc) {
     if (enc == NULL) {
         return;
     }
-    mbe_encoder_frontend_reset(&enc->fe);
+    mbe_encoder_frontend_reset(AMBE_FE(enc));
     memset(enc->bands_prev, 0, sizeof(enc->bands_prev));
     mbe_tone_tracker_reset(&enc->tones);
 }
@@ -114,10 +124,18 @@ mbe_ambe2450EncoderAlloc(void) {
     if (enc == NULL) {
         return NULL;
     }
+#ifdef MBE_OPENRTX
+    enc->fe = mbe_openrtx_shared_frontend();
+    if (enc->fe == NULL) {
+        free(enc);
+        return NULL;
+    }
+#else
     if (mbe_encoder_frontend_open(&enc->fe) != 0) {
         free(enc);
         return NULL;
     }
+#endif
     mbe_ambe2450EncoderReset(enc);
     return enc;
 }
@@ -125,7 +143,9 @@ mbe_ambe2450EncoderAlloc(void) {
 void
 mbe_ambe2450EncoderFree(mbe_ambe2450_encoder* enc) {
     if (enc != NULL) {
+#ifndef MBE_OPENRTX
         mbe_encoder_frontend_close(&enc->fe);
+#endif
         free(enc);
     }
 }
@@ -324,7 +344,7 @@ ambe2450_enc_voice(mbe_ambe2450_encoder* enc, struct mbe_analysis_result* res, c
     }
     const int b1 = mbe_ambe2450_quantize_vuv(b0, m, bands);
     if (b1 == AMBE2450_ENC_UNVOICED_VUV) {
-        b0 = ambe2450_enc_unvoiced_grid(&enc->fe, res, m);
+        b0 = ambe2450_enc_unvoiced_grid(AMBE_FE(enc), res, m);
     }
     ambe2450_enc_log_amplitudes(b0, b1, m, a);
     mbe_ambe2450_quantize_amplitudes(b0, b1, a, prev_mp, ambe_d);
@@ -376,7 +396,7 @@ static int
 ambe2450_encode(mbe_ambe2450_encoder* enc, const float* samples, char ambe_d[49], mbe_parms* cur_mp,
                 const mbe_parms* prev_mp) {
     struct mbe_analysis_result res;
-    int status = mbe_encoder_frontend_analyze(&enc->fe, samples, &res);
+    int status = mbe_encoder_frontend_analyze(AMBE_FE(enc), samples, &res);
     if (status < 0) {
         return status;
     }
@@ -389,8 +409,8 @@ ambe2450_encode(mbe_ambe2450_encoder* enc, const float* samples, char ambe_d[49]
     return ambe2450_enc_voice(enc, &res, ambe_d, cur_mp, prev_mp);
 #endif
     struct mbe_tone_detection tone;
-    status = mbe_tone_track(&enc->tones, enc->fe.fft,
-                            mbe_analysis_span(&enc->fe.analysis, MBE_TONE_SPAN, MBE_TONE_OFFSET), &tone);
+    status = mbe_tone_track(&enc->tones, AMBE_FE(enc)->fft,
+                            mbe_analysis_span(&AMBE_FE(enc)->analysis, MBE_TONE_SPAN, MBE_TONE_OFFSET), &tone);
     if (status < 0) {
         return status;
     }
@@ -412,12 +432,12 @@ mbe_encodeAmbe2450Parms(mbe_ambe2450_encoder* enc, const float* samples, char am
         return MBE_STATUS_INVALID_ARGUMENT;
     }
     /* A frame that fails (a history whose model would overflow) leaves no trace. */
-    const struct mbe_analysis_state saved = enc->fe.analysis;
+    const struct mbe_analysis_state saved = AMBE_FE(enc)->analysis;
     const struct mbe_tone_tracker saved_tones = enc->tones;
     mbe_parms out = *cur_mp;
     int status = ambe2450_encode(enc, samples, ambe_d, &out, prev_mp);
     if (status < 0) {
-        enc->fe.analysis = saved;
+        AMBE_FE(enc)->analysis = saved;
         enc->tones = saved_tones;
         return status;
     }

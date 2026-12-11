@@ -19,6 +19,9 @@
 #ifdef CONFIG_BCAST_FM
 #include "drivers/I2C/i2c_bitbang.h"
 #endif
+#ifdef CONFIG_APRS
+#include "core/aprs.h"
+#endif
 #include "radioUtils.h"
 #ifdef C62_BASEBAND_DUMP
 #include "../audio/baseband_dump_c62.h"
@@ -153,15 +156,44 @@ static const struct {
 };
 
 static uint16_t fmFields[ARRAY_SIZE(m17Fields)];
+static bool flatFieldsApplied;
 
 /**
- * Digital modes receive through the flat, wide M17 audio path: M17, and
- * TETRA, DMR and NXDN.
+ * Digital modes receive through the flat, wide M17 audio path: M17,
+ * TETRA, DMR, NXDN, P25 and YSF.
  */
 static bool flatMode(enum opmode mode)
 {
     return (mode == OPMODE_M17) || (mode == OPMODE_TETRA)
-        || (mode == OPMODE_DMR) || (mode == OPMODE_NXDN);
+        || (mode == OPMODE_DMR) || (mode == OPMODE_NXDN)
+        || (mode == OPMODE_P25) || (mode == OPMODE_YSF);
+}
+
+/**
+ * APRS receives with FM audio but transmits its AFSK through the M17 TX
+ * path: no TX audio AGC (REG_4B), pre-emphasis or speech filters, so the
+ * deviation follows the sample level alone, on M17's calibration.
+ */
+static bool flatTx(enum opmode mode)
+{
+    return flatMode(mode) || (mode == OPMODE_APRS);
+}
+
+/**
+ * Restore the FM values saved by radio_setOpmode() and turn flat audio off.
+ */
+static void restoreFmFields()
+{
+    if (!flatFieldsApplied)
+        return;
+    for (size_t i = 0; i < ARRAY_SIZE(m17Fields); i++) {
+        const auto &field = m17Fields[i];
+        uint16_t value = BK4819_readReg(&c62_bk4819, field.reg);
+        BK4819_writeReg(&c62_bk4819, field.reg,
+                        (value & ~field.mask) | fmFields[i]);
+    }
+    bk4819_setFlatAudio(&c62_bk4819, false);
+    flatFieldsApplied = false;
 }
 
 /**
@@ -171,6 +203,7 @@ static bool flatMode(enum opmode mode)
  */
 static void applyM17Fields(bool transmit)
 {
+    flatFieldsApplied = true;
     bk4819_setFlatAudio(&c62_bk4819, true);
 
     for (size_t i = 0; i < ARRAY_SIZE(m17Fields); i++) {
@@ -213,6 +246,7 @@ void radio_init(const rtxStatus_t *rtxState)
     config = rtxState;
     radioStatus = OFF;
     radioMode = OPMODE_FM;
+    flatFieldsApplied = false;
 
     BK4819_SetAF(&c62_bk4819, 0);
 
@@ -245,22 +279,15 @@ void radio_setOpmode(const enum opmode mode)
     if (mode == radioMode)
         return;
 
-    // The core calls this before disabling the old mode: unkey first
+    // Ensure RTX and AF output are off before changing mode registers
     radio_disableRtx();
     radio_disableAfOutput();
 
-    if (flatMode(radioMode)) {
-        for (size_t i = 0; i < ARRAY_SIZE(m17Fields); i++) {
-            const auto &field = m17Fields[i];
-            uint16_t value = BK4819_readReg(&c62_bk4819, field.reg);
-            BK4819_writeReg(&c62_bk4819, field.reg,
-                            (value & ~field.mask) | fmFields[i]);
-        }
-        bk4819_setFlatAudio(&c62_bk4819, false);
-    }
+    if (flatMode(radioMode) || flatFieldsApplied)
+        restoreFmFields();
 
     // Save the FM values; radio_enableRx/Tx() apply the M17 ones
-    if (flatMode(mode)) {
+    if (flatTx(mode)) {
         for (size_t i = 0; i < ARRAY_SIZE(m17Fields); i++) {
             const auto &field = m17Fields[i];
             fmFields[i] = BK4819_readReg(&c62_bk4819, field.reg) & field.mask;
@@ -357,6 +384,8 @@ void radio_enableRx()
     if (flatMode(radioMode)) {
         applyM17Fields(false);
     } else {
+        if (flatFieldsApplied)
+            restoreFmFields();
         bk4819_SetFilterBandwidth(&c62_bk4819, config->bandwidth);
         if (config->rxToneEn)
             setTone(config->rxTone, false);
@@ -370,16 +399,30 @@ void radio_enableTx()
 {
     if (config->txDisable == 1 || radioMode == OPMODE_TETRA)
         return;
+#ifndef CONFIG_P25_TX
+    if (radioMode == OPMODE_P25)
+        return;
+#endif
+#ifndef CONFIG_YSF_TX
+    if (radioMode == OPMODE_YSF)
+        return;
+#endif
+#ifdef CONFIG_APRS
+    /* APRS transmits on amateur 2 m and 70 cm bands only (belt-and-suspenders
+     * hardware guard alongside OpMode_APRS and core/aprs) */
+    if (radioMode == OPMODE_APRS && !aprs_txAllowed(config->txFrequency))
+        return;
+#else
+    if (radioMode == OPMODE_APRS)
+        return;
+#endif
 #ifndef CONFIG_NXDN_TX
     /* NXDN transmits only in the transmit test build (C62_NXDN_TX) */
     if (radioMode == OPMODE_NXDN)
         return;
 #endif
-        /*
-     * DMR transmits only in the transmit test build (C62_DMR_TX), whose mode
-     * keys up only on the frequencies in C62_DMR_TX_BANDS (OpMode_DMR.cpp)
-     */
 #ifndef CONFIG_DMR_TX
+    /* DMR transmits only when CONFIG_DMR_TX is enabled */
     if (radioMode == OPMODE_DMR)
         return;
 #endif
@@ -398,7 +441,7 @@ void radio_enableTx()
 
     bk4819_set_freq(&c62_bk4819, config->txFrequency);
 
-    if (flatMode(radioMode))
+    if (flatTx(radioMode))
         applyM17Fields(true);
     else if (config->txToneEn)
         setTone(config->txTone, true);
@@ -436,18 +479,25 @@ void radio_disableRtx()
     gpioDev_clear(&c62_bk4819_gpio, GPIO_ALC_TX_LED);
 
     bk4819_rtx_off(&c62_bk4819);
+
+    // APRS: back to the FM values for receiving (or mode exit)
+    if (radioMode == OPMODE_APRS && flatFieldsApplied)
+        restoreFmFields();
+
     radioStatus = OFF;
 }
 
 void radio_updateConfiguration()
 {
     /*
-     * TETRA receive: the frequency is the only setting that matters (fixed
-     * flat audio path, no tones), and call following retunes it within a
-     * timeslot (14.17 ms). On the same LNA, set the synthesizer alone,
-     * without the LNA switching and settling delay of radio_enableRx().
+     * TETRA, P25 and YSF receive: the frequency is the only setting that
+     * matters (fixed flat audio path, no tones), and trunk/call following
+     * retunes within a timeslot/grant. On the same LNA, set the synthesizer
+     * alone, without the LNA switching and settling delay of radio_enableRx().
      */
-    if (radioStatus == RX && radioMode == OPMODE_TETRA
+    if (radioStatus == RX
+        && (radioMode == OPMODE_TETRA || radioMode == OPMODE_P25
+            || radioMode == OPMODE_YSF)
         && vhfLna(config->rxFrequency) == rxVhf) {
         bk4819_set_freq(&c62_bk4819, config->rxFrequency + rxOffset);
         return;
@@ -461,8 +511,17 @@ void radio_updateConfiguration()
      */
     if (radioStatus == RX)
         radio_enableRx();
-    if (radioStatus == TX)
-        radio_enableTx();
+    /*
+     * Flat-TX digital modes and APRS stream continuous frames: re-keying on
+     * a benign config update would drop the PA for 5 ms and cut the frame.
+     * Still drop TX immediately if txDisable is asserted.
+     */
+    if (radioStatus == TX) {
+        if (config->txDisable == 1)
+            radio_disableRtx();
+        else if (!flatTx(radioMode))
+            radio_enableTx();
+    }
 }
 
 rssi_t radio_getRssi()

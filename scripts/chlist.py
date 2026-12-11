@@ -11,7 +11,8 @@ platform/drivers/CPS/cps_io_builtin.c and
 openrtx/include/protocols/TETRA/TetraIds.h:
 
     CPS_CHANNEL("Name", frequency_hz, OPMODE_FM | OPMODE_M17 | OPMODE_TETRA
-                                      | OPMODE_DMR | OPMODE_NXDN)
+                                      | OPMODE_DMR | OPMODE_NXDN | OPMODE_P25
+                                      | OPMODE_YSF)
     FM_CHANNEL("Name", rx_hz, tx_hz, width_hz, rx_tone, tx_tone)
     TETRA_FILTER(ID, "Name")
     TETRA_ID(ssi, "Name", TF(ID) | TF(OTHER))      # or 0, TF_EVERY; also
@@ -25,6 +26,11 @@ openrtx/include/protocols/TETRA/TetraIds.h:
     NXDN_CHANNEL("Name", frequency_hz)             # NXDN48, receive only;
                                                    # then TX to transmit
     NXDN_ID(id, "Name")                            # an NXDN group or unit
+    P25_CHANNEL("Name", frequency_hz [, nac])      # P25 Phase 1 conventional
+    P25_SITE("Name", cc1_hz, cc2_hz, ...)          # P25 trunked site CCs
+    P25_TG(tgid, "Alias" [, P25_ALLOW | P25_BLOCK | P25_SAVE | P25_PRIORITY(n)])
+    P25_RID(rid, "Name")                           # P25 radio ID alias
+    YSF_CHANNEL("Name", frequency_hz [, dg_id])    # YSF receive only (0..99)
 
 with C comments. CPS_CHANNEL channels are receive only, 25 kHz, without
 tones. FM_CHANNEL is an FM channel with all its settings: tx_hz the
@@ -61,7 +67,8 @@ READ_VERSIONS = (1, 2)  # 1: no priorities
 HEADER_SIZE = 32
 MAX_FILTERS = 30
 OPMODES = {"OPMODE_FM": 1, "OPMODE_DMR": 2, "OPMODE_M17": 3,
-           "OPMODE_TETRA": 4, "OPMODE_NXDN": 5}
+           "OPMODE_TETRA": 4, "OPMODE_NXDN": 5, "OPMODE_P25": 7,
+           "OPMODE_YSF": 8}
 MODE_NAMES = {v: k[7:] for k, v in OPMODES.items()}
 BW_12_5 = 0
 BW_25 = 1
@@ -94,7 +101,8 @@ SSI_MASK = 0xFFFFFF  # SSIs are 24-bit: priority in bits 24-31
 TF_EVERY = 0x7FFFFFFE
 MACROS = ("CPS_CHANNEL", "FM_CHANNEL", "TETRA_FILTER", "TETRA_ID",
           "TETRA_LA", "TETRA_ID_RANGE", "DMR_ID", "DMR_CHANNEL",
-          "NXDN_CHANNEL", "NXDN_ID")
+          "NXDN_CHANNEL", "NXDN_ID", "P25_CHANNEL", "P25_SITE",
+          "P25_TG", "P25_RID", "YSF_CHANNEL")
 # NXDN names sit with the DMR ones, marked in the ID's top byte
 NXDN_NAME_FLAG = 1 << 24
 # DMR contacts: an extension after the image (core/chlist.h)
@@ -102,6 +110,15 @@ DMR_MAGIC = b"DMRC"
 DMR_VERSION = 2
 DMR_HEADER_SIZE = 20
 DMR_KEY_ID = 1
+# P25X extension (core/chlist.h)
+P25_MAGIC = b"P25X"
+P25_VERSION = 1
+P25_HEADER_SIZE = 20
+P25_ALLOW = 0x01
+P25_BLOCK = 0x02
+P25_SAVE = 0x04
+P25_CH_SITE = 0x01
+P25_NO_SITE = 0xFF
 FORMAT_RE = re.compile(r"%(%|[0-]*\d{0,2}u|.?)")
 
 
@@ -226,13 +243,14 @@ def number(arg, line, filters=None):
                             f"priority 1 to {MAX_PRIORITY}")
         return str(n << 32)
 
-    expr = re.sub(r"\bTF_PRIORITY\s*\(\s*(\w+)\s*\)", prio, arg)
-    if re.search(r"\bTF_PRIORITY\b", expr):
-        raise ListError(f"line {line}: TF_PRIORITY needs a number, "
-                        f"TF_PRIORITY(1) to TF_PRIORITY({MAX_PRIORITY})")
+    expr = re.sub(r"\b(?:TF|P25)_PRIORITY\s*\(\s*(\w+)\s*\)", prio, arg)
+    if re.search(r"\b(?:TF|P25)_PRIORITY\b", expr):
+        raise ListError(f"line {line}: priority needs a number, "
+                        f"1 to {MAX_PRIORITY}")
     expr = re.sub(r"\bTF\s*\(\s*([A-Za-z_]\w*)\s*\)", tf, expr)
     names = dict(OPMODES, TF_EVERY=TF_EVERY, TF_ALARM=TF_ALARM,
-                 TF_SAVE=TF_SAVE)
+                 TF_SAVE=TF_SAVE, P25_ALLOW=P25_ALLOW, P25_BLOCK=P25_BLOCK,
+                 P25_SAVE=P25_SAVE)
     expr = re.sub(r"\b(\d+|0[xX][0-9a-fA-F]+)[uUlL]*\b", r"\1", expr)
     try:
         tree = ast.parse(expr, mode="eval")
@@ -287,6 +305,7 @@ def ssi(arg, line):
 def parse(text):
     channels, filters, ids, las, ranges, dmr = [], {}, [], [], [], {}
     keys = []  # (channel index, key bytes)
+    p25_tgs, p25_rids, p25_sites = {}, {}, []
     filter_names = []
     items = list(entries(text))
 
@@ -305,6 +324,88 @@ def parse(text):
         raise ListError(f"{len(filters)} filters: at most {MAX_FILTERS}")
 
     for line, name, args in items:
+        if name == "P25_CHANNEL":
+            if len(args) not in (2, 3):
+                raise ListError(f"line {line}: P25_CHANNEL takes 2 or 3 "
+                                "arguments")
+            freq = number(args[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {args[1]}")
+            rx_nac = 0
+            if len(args) == 3:
+                nac = number(args[2], line)
+                if not 0 <= nac <= 0xFFF:
+                    raise ListError(f"line {line}: P25 NAC {args[2]}: "
+                                    "0 to 0xFFF")
+                rx_nac = nac + 1
+            channels.append((freq, freq, string(args[0], line),
+                             OPMODES["OPMODE_P25"], BW_12_5, RX_ONLY,
+                             rx_nac & 0xFF, (rx_nac >> 8) & 0xFF, 0,
+                             P25_NO_SITE))
+            continue
+        if name == "P25_SITE":
+            if len(args) < 2 or len(args) > 17:
+                raise ListError(f"line {line}: P25_SITE needs a name and "
+                                "1 to 16 control channel frequencies")
+            if len(p25_sites) >= 255:
+                raise ListError(f"line {line}: at most 255 P25 sites")
+            sname = string(args[0], line)
+            ccs = []
+            for cc_arg in args[1:]:
+                freq = number(cc_arg, line)
+                if not 1 <= freq < 1 << 32:
+                    raise ListError(f"line {line}: bad frequency {cc_arg}")
+                ccs.append(freq)
+            site_idx = len(p25_sites)
+            p25_sites.append((sname, ccs))
+            channels.append((ccs[0], ccs[0], sname, OPMODES["OPMODE_P25"],
+                             BW_12_5, RX_ONLY, 0, 0, P25_CH_SITE, site_idx))
+            continue
+        if name == "P25_TG":
+            if len(args) not in (2, 3):
+                raise ListError(f"line {line}: P25_TG takes 2 or 3 arguments")
+            tgid = number(args[0], line)
+            if not 1 <= tgid <= 0xFFFF:
+                raise ListError(f"line {line}: P25 TG {args[0]}: 1 to 65535")
+            if tgid in p25_tgs:
+                raise ListError(f"line {line}: P25 TG {tgid} twice")
+            alias = string(args[1], line)
+            v = number(args[2], line) if len(args) == 3 else 0
+            tg_flags = v & 0xFF
+            prio = (v >> 32) & 0xFF
+            if tg_flags & ~(P25_ALLOW | P25_BLOCK | P25_SAVE):
+                raise ListError(f"line {line}: unknown P25_TG flags {args[2]}")
+            p25_tgs[tgid] = (alias, tg_flags, prio, 0, 0)
+            continue
+        if name == "P25_RID":
+            if len(args) != 2:
+                raise ListError(f"line {line}: P25_RID takes 2 arguments")
+            rid = number(args[0], line)
+            if not 1 <= rid < 1 << 24:
+                raise ListError(f"line {line}: P25 RID {args[0]}: 1 to "
+                                "16777215")
+            if rid in p25_rids:
+                raise ListError(f"line {line}: P25 RID {rid} twice")
+            p25_rids[rid] = string(args[1], line)
+            continue
+        if name == "YSF_CHANNEL":
+            if len(args) not in (2, 3):
+                raise ListError(f"line {line}: YSF_CHANNEL takes 2 or 3 "
+                                "arguments")
+            freq = number(args[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {args[1]}")
+            rx_dgid = 0
+            if len(args) == 3:
+                rx_dgid = number(args[2], line)
+                if not 0 <= rx_dgid <= 99:
+                    raise ListError(f"line {line}: YSF DG-ID {args[2]}: "
+                                    "0 to 99")
+            channels.append((freq, freq, string(args[0], line),
+                             OPMODES["OPMODE_YSF"], BW_12_5, RX_ONLY,
+                             rx_dgid, 0, 0, 0))
+            continue
+
         want = {"CPS_CHANNEL": 3, "FM_CHANNEL": 6, "TETRA_FILTER": 2,
                 "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5,
                 "DMR_ID": 2, "DMR_CHANNEL": 3, "NXDN_CHANNEL": 2,
@@ -325,8 +426,9 @@ def parse(text):
                 raise ListError(f"line {line}: unknown mode {args[2]}")
             if not 1 <= freq < 1 << 32:
                 raise ListError(f"line {line}: bad frequency {args[1]}")
+            res = P25_NO_SITE if mode == OPMODES["OPMODE_P25"] else 0
             channels.append((freq, freq, string(args[0], line), mode, BW_25,
-                             RX_ONLY, 0, 0, 0))
+                             RX_ONLY, 0, 0, 0, res))
         elif name == "FM_CHANNEL":
             rx = number(args[1], line)
             tx = number(args[2], line)
@@ -345,7 +447,7 @@ def parse(text):
             channels.append((rx, tx if tx else rx, string(args[0], line),
                              OPMODES["OPMODE_FM"],
                              BW_12_5 if width == 12500 else BW_25,
-                             0 if tx else RX_ONLY, rxt, txt, tflags))
+                             0 if tx else RX_ONLY, rxt, txt, tflags, 0))
         elif name == "TETRA_ID":
             v = number(args[2], line, filters)
             ids.append((ssi(args[0], line), string(args[1], line),
@@ -376,14 +478,15 @@ def parse(text):
                 keys.append((len(channels), int(key, 16).to_bytes(5, "big")))
             channels.append((freq, freq, string(args[0], line),
                              OPMODES["OPMODE_DMR"], BW_12_5,
-                             RX_ONLY if tx_word == "RX_ONLY" else 0, 0, 0, 0))
+                             RX_ONLY if tx_word == "RX_ONLY" else 0, 0, 0, 0,
+                             0))
         elif name == "NXDN_CHANNEL":
             freq = number(args[1], line)
             if not 1 <= freq < 1 << 32:
                 raise ListError(f"line {line}: bad frequency {args[1]}")
             channels.append((freq, freq, string(args[0], line),
                              OPMODES["OPMODE_NXDN"], BW_12_5,
-                             0 if tx_word == "TX" else RX_ONLY, 0, 0, 0))
+                             0 if tx_word == "TX" else RX_ONLY, 0, 0, 0, 0))
         elif name == "DMR_ID":
             ident = number(args[0], line)
             if not 1 <= ident < 1 << 24:
@@ -400,7 +503,8 @@ def parse(text):
                 raise ListError(f"line {line}: NXDN ID {ident} twice")
             dmr[ident | NXDN_NAME_FLAG] = string(args[1], line)
 
-    return channels, filter_names, ids, las, ranges, (dmr, keys)
+    return (channels, filter_names, ids, las, ranges, (dmr, keys),
+            (p25_tgs, p25_rids, p25_sites))
 
 
 def build_dmr(dmr, keys):
@@ -424,8 +528,42 @@ def build_dmr(dmr, keys):
                        zlib.crc32(rest) & 0xFFFFFFFF, len(keys), 0) + rest
 
 
+def build_p25(tgs, rids, sites):
+    """The optional P25X extension; empty when no P25 entries are present."""
+    if not tgs and not rids and not sites:
+        return b""
+    strings, offsets, body = bytearray(), {}, bytearray()
+
+    def ref(s):
+        if s not in offsets:
+            offsets[s] = len(strings)
+            strings.extend(s + b"\0")
+        return offsets[s]
+
+    for tgid in sorted(tgs):
+        alias, tg_flags, prio, nac, sys_id = tgs[tgid]
+        body += struct.pack("<HBBIHH", tgid, tg_flags, prio, ref(alias),
+                            nac, sys_id)
+    for rid in sorted(rids):
+        body += struct.pack("<II", rid, ref(rids[rid]))
+    all_ccs = []
+    for sname, ccs in sites:
+        body += struct.pack("<IHBB", ref(sname), len(all_ccs), len(ccs), 0)
+        all_ccs.extend(ccs)
+    for freq in all_ccs:
+        body += struct.pack("<I", freq)
+    if not strings:
+        strings += b"\0"
+    rest = bytes(body) + bytes(strings)
+    return struct.pack("<4sHHIIHH", P25_MAGIC, P25_VERSION, len(tgs),
+                       P25_HEADER_SIZE + len(rest),
+                       zlib.crc32(rest) & 0xFFFFFFFF,
+                       len(rids), len(sites)) + rest
+
+
 def build(lists):
-    channels, filter_names, ids, las, ranges, (dmr, keys) = lists
+    (channels, filter_names, ids, las, ranges, (dmr, keys),
+     (p25_tgs, p25_rids, p25_sites)) = lists
     strings, offsets = bytearray(), {}
 
     def ref(s):
@@ -435,9 +573,9 @@ def build(lists):
         return offsets[s]
 
     body = bytearray()
-    for rx, tx, name, mode, bw, flags, rxt, txt, tflags in channels:
-        body += struct.pack("<IIIBBBBBB2x", rx, tx, ref(name), mode, bw, flags,
-                            rxt, txt, tflags)
+    for rx, tx, name, mode, bw, flags, rxt, txt, tflags, res in channels:
+        body += struct.pack("<IIIBBBBBBBx", rx, tx, ref(name), mode, bw, flags,
+                            rxt, txt, tflags, res)
     for name in filter_names:
         body += struct.pack("<I", ref(name))
     for ident, name, mask, prio in ids:
@@ -461,6 +599,9 @@ def build(lists):
     ext = build_dmr(dmr, keys)
     if ext:
         image += b"\0" * (-len(image) % 4) + ext
+    p25_ext = build_p25(p25_tgs, p25_rids, p25_sites)
+    if p25_ext:
+        image += b"\0" * (-len(image) % 4) + p25_ext
     return image
 
 
@@ -484,8 +625,8 @@ def show(data):
           f"{nl} location areas, {nr} ranges")
     fnames = ["All"]
     for i in range(nc):
-        rx, tx, name, mode, bw, flags, rxt, txt, tflags = struct.unpack_from(
-            "<IIIBBBBBB2x", data, at)
+        (rx, tx, name, mode, bw, flags, rxt, txt, tflags,
+         res) = struct.unpack_from("<IIIBBBBBBBx", data, at)
         at += 20
         extra = ""
         if mode == OPMODES["OPMODE_FM"]:
@@ -507,6 +648,15 @@ def show(data):
                 extra += f" TX {tx / 1e6:.5f}"
         elif mode in (OPMODES["OPMODE_DMR"], OPMODES["OPMODE_NXDN"]):
             extra = " RX only" if flags & RX_ONLY else " TX"
+        elif mode == OPMODES["OPMODE_P25"]:
+            rx_nac = rxt | (txt << 8)
+            if tflags & P25_CH_SITE:
+                extra = f" site {res}"
+            elif rx_nac:
+                extra = f" NAC {rx_nac - 1:03X}"
+        elif mode == OPMODES["OPMODE_YSF"]:
+            if rxt:
+                extra = f" DG-ID {rxt:02d}"
         print(f"  {i + 1:3}. {s(name):16} {rx / 1e6:11.5f} "
               f"{MODE_NAMES.get(mode, mode)}{extra}")
     for i in range(nf):
@@ -556,6 +706,54 @@ def show(data):
                                             ext + DMR_HEADER_SIZE + 8 * i)
             end = data.index(b"\0", names + ref)
             print(f"  {ident & SSI_MASK:>9} {data[names + ref:end].decode()}")
+        ext += esize + (-esize % 4)
+
+    if data[ext:ext + 4] == P25_MAGIC:
+        _, ver, ntg, esize, ecrc, nrid, nsite = struct.unpack_from(
+            "<4sHHIIHH", data, ext)
+        if ver != P25_VERSION or zlib.crc32(
+                data[ext + P25_HEADER_SIZE:ext + esize]) & 0xFFFFFFFF != ecrc:
+            print("  P25X: damaged, not used")
+            return
+        tgs_at = ext + P25_HEADER_SIZE
+        rids_at = tgs_at + 12 * ntg
+        sites_at = rids_at + 8 * nrid
+        ccs_at = sites_at + 8 * nsite
+        total_ccs = 0
+        for i in range(nsite):
+            _, first_cc, ncc, _ = struct.unpack_from("<IHBB", data,
+                                                     sites_at + 8 * i)
+            total_ccs = max(total_ccs, first_cc + ncc)
+        pstr = ccs_at + 4 * total_ccs
+
+        def ps(ref):
+            end = data.index(b"\0", pstr + ref)
+            return data[pstr + ref:end].decode("ascii")
+
+        print(f"  P25X: {ntg} talkgroups, {nrid} radio IDs, {nsite} sites")
+        for i in range(ntg):
+            tgid, tflags, prio, ref, _, _ = struct.unpack_from(
+                "<HBBIHH", data, tgs_at + 12 * i)
+            fl = []
+            if tflags & P25_ALLOW:
+                fl.append("allow")
+            if tflags & P25_BLOCK:
+                fl.append("block")
+            if tflags & P25_SAVE:
+                fl.append("save")
+            if prio:
+                fl.append(f"prio {prio}")
+            print(f"  TG {tgid:>5} {ps(ref):24} {', '.join(fl)}")
+        for i in range(nrid):
+            rid, ref = struct.unpack_from("<II", data, rids_at + 8 * i)
+            print(f"  RID {rid:>8} {ps(ref)}")
+        for i in range(nsite):
+            ref, first_cc, ncc, _ = struct.unpack_from("<IHBB", data,
+                                                       sites_at + 8 * i)
+            freqs = [struct.unpack_from("<I", data, ccs_at + 4 * (first_cc + j))[0]
+                     for j in range(ncc)]
+            fstr = ", ".join(f"{f / 1e6:.5f}" for f in freqs)
+            print(f"  Site {i}: {ps(ref)} [{fstr}]")
 
 
 def main():

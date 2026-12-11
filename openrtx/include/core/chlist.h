@@ -68,6 +68,24 @@ extern "C" {
  *
  * A damaged or missing extension leaves the image in use, without contacts.
  *
+ * P25 Phase 1 talkgroups, radio IDs and trunked sites follow in an optional
+ * "P25X" extension block, 4-byte aligned after "DMRC" (or after "OCHL" if
+ * no "DMRC" is present):
+ *
+ *   extension header, 20 bytes:
+ *     0  magic "P25X"
+ *     4  u16 version (1), u16 nTgs
+ *     8  u32 extension size, header included
+ *    12  u32 CRC-32 (IEEE) of the bytes after the extension header
+ *    16  u16 nRids, u16 nSites
+ *   then nTgs sorted 12-byte TG records:
+ *     u16 tgid, u8 flags, u8 prio, u32 nameOff, u16 nac, u16 sysId
+ *   then nRids sorted 8-byte RID records:
+ *     u32 rid, u32 nameOff
+ *   then nSites 8-byte site records:
+ *     u32 nameOff, u16 firstCc, u8 nCc, u8 pad
+ *   then u32 ccFreqs[] (Hz), then the NUL-terminated string table.
+ *
  * Filter masks: bit n for filter n, bit 0 for an alarm talkgroup, bit 31
  * unused. Priorities: 0 none, 1 (lowest) to 15. A range's
  * name format has exactly one %u (with optional flags and width), given
@@ -92,7 +110,8 @@ struct chlistChannel {
     uint8_t flags;
     uint8_t rxTone;
     uint8_t txTone;
-    uint8_t toneFlags; /**< CHLIST_RX_DCS... */
+    uint8_t toneFlags; /**< CHLIST_RX_DCS... (or P25 channel flags) */
+    uint8_t reserved;  /**< P25 site index (0xFF = none), 0 on other modes */
 };
 
 /* Tone flags of a channel: its tones are DCS codes, and inverted */
@@ -198,6 +217,66 @@ const char *chlist_dmrName(uint32_t id);
  * @return the name, or NULL if the list has none for it.
  */
 const char *chlist_nxdnName(uint32_t id);
+
+/* P25 talkgroup flags in the "P25X" extension */
+#define CHLIST_P25_ALLOW 0x01
+#define CHLIST_P25_BLOCK 0x02
+#define CHLIST_P25_SAVE  0x04
+
+/* P25 channel flags (stored in toneFlags / channel.p25.flags) */
+#define CHLIST_P25_CH_SITE 0x01
+
+/**
+ * Look up a P25 talkgroup alias and flags from the "P25X" extension.
+ *
+ * @param tgid: 16-bit P25 talkgroup ID.
+ * @param flags: optional destination for CHLIST_P25_* flags (0 if not found).
+ * @return alias string, or NULL if not listed.
+ */
+const char *chlist_p25TgName(uint16_t tgid, uint8_t *flags);
+
+/**
+ * Look up a P25 radio unit ID (RID) alias from the "P25X" extension.
+ *
+ * @param rid: 24-bit P25 radio ID.
+ * @return alias string, or NULL if not listed.
+ */
+const char *chlist_p25RidName(uint32_t rid);
+
+/** @return true if tgid is explicitly marked CHLIST_P25_BLOCK. */
+bool chlist_p25TgBlocked(uint16_t tgid);
+
+/** @return true if at least one P25 talkgroup has CHLIST_P25_ALLOW set. */
+bool chlist_p25TgHasAllow(void);
+
+/**
+ * Check if a P25 talkgroup is allowed (respecting block and allow-list).
+ *
+ * @param tgid: 16-bit talkgroup ID.
+ * @param prio: optional destination for priority (0..15).
+ * @return true if allowed.
+ */
+bool chlist_p25TgAllowed(uint16_t tgid, uint8_t *prio);
+
+/**
+ * Copy the control channel frequencies (Hz) for a P25 site by index.
+ *
+ * @param siteIdx: 0-based site index from "P25X".
+ * @param outHz: destination array (may be NULL to query count).
+ * @param max: maximum entries to copy into outHz.
+ * @return number of frequencies copied (or total for site if outHz is NULL).
+ */
+size_t chlist_p25SiteCcs(uint8_t siteIdx, uint32_t *outHz, size_t max);
+
+/**
+ * Find the P25 site containing freqHz and copy all of its control channels.
+ *
+ * @param freqHz: frequency to match against site CC lists, Hz.
+ * @param outHz: destination array (may be NULL to query count).
+ * @param max: maximum entries to copy into outHz.
+ * @return number of frequencies copied, or 0 if no site matches.
+ */
+size_t chlist_p25SiteCcsForFreq(uint32_t freqHz, uint32_t *outHz, size_t max);
 
 /**
  * CRC-32 (IEEE 802.3, as zlib's crc32()).

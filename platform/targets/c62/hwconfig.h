@@ -55,9 +55,9 @@ extern "C" {
  */
 #define CONFIG_VOLUME_NOT_READ
 
-/* Start screen: in place of the OpenRTX logo and the callsign: Super62 */
-#define CONFIG_SPLASH_LOGO "S U P E R\n6 2"
-#define CONFIG_SPLASH_LINE "jkz :)"
+/* Start screen: in place of the OpenRTX logo and the callsign: Ultra 62 */
+#define CONFIG_SPLASH_LOGO "U L T R A\n6 2"
+#define CONFIG_SPLASH_LINE "RSV"
 
 /* Top bar: a wide battery with the charge in it (ui_main.c) */
 #define CONFIG_BATTERY_PERCENT_ICON
@@ -93,17 +93,25 @@ extern "C" {
 #define CONFIG_UI_CALLS_SECTION ".psram_section"
 #define CONFIG_CODEC2_STACK_SECTION ".psram_section"
 #define CONFIG_DMR_SECTION ".psram_section"
+#define CONFIG_P25_SECTION ".psram_section"
+#define CONFIG_YSF_SECTION ".psram_section"
 /* The screen's drawing calls for the PC link (graphics.c), in PSRAM */
 #define CONFIG_GFX_DISPLAY_LIST
 #define CONFIG_GFX_DL_SECTION ".psram_section"
 /* The band scope's waterfall (spectrum.c), in PSRAM */
 #define CONFIG_SPECTRUM_SECTION ".psram_section"
+/* APRS receive (Menu > APRS, core/aprs.h): heard list and buffers in PSRAM */
+#define CONFIG_APRS
+#define CONFIG_APRS_SECTION ".psram_section"
 
 /* Battery type */
 #define CONFIG_BAT_LIION
 #define CONFIG_BAT_NCELLS 2
 
 #define CONFIG_M17
+
+/* External baseband TX path through the BK4819 inverts symbol polarity */
+#define CONFIG_TX_BASEBAND_INVERT
 
 /*
  * Settings and VFO are saved a few seconds after they change: at power off

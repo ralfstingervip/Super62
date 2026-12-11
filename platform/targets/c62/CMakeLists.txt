@@ -134,6 +134,29 @@ option(C62_NXDN "NXDN receive mode" ON)
 #   on a trunked control channel. Needs C62_NXDN and C62_DMR_TX. Off by
 #   default; staying within your licence is up to you.
 option(C62_NXDN_TX "NXDN transmit test" OFF)
+# C62_P25: P25 Phase 1 FDMA receive mode ("P" after N under key 5),
+#   conventional and trunked (openrtx/include/protocols/P25/P25Link.h).
+#   Receive only. Its log lines go to the TETRA log (C62_TETRA_LOG).
+option(C62_P25 "P25 Phase 1 receive mode" ON)
+# C62_P25_TRUNK: follow Phase 1 trunked voice grants from control channel
+#   TSBKs/MBTs (openrtx/include/protocols/P25/P25Trunk.h). Needs C62_P25.
+option(C62_P25_TRUNK "P25 Phase 1 trunk following" ON)
+# C62_P25_VOICE: play P25 IMBE speech, decoded by mbelib-neo
+#   (lib/mbelib-neo, P25Speech.h). Off by default and left out of the
+#   release binaries: executables built from it may be covered by patents
+#   (lib/mbelib-neo/README.OpenRTX). Needs C62_P25.
+option(C62_P25_VOICE "P25 IMBE speech, with mbelib-neo (see lib/mbelib-neo)" OFF)
+option(C62_P25_TX "P25 Phase 1 conventional transmit" OFF)
+# C62_YSF: Yaesu System Fusion (YSF) receive mode ("Y" after P under key 5),
+#   C4FM 4800 baud (openrtx/include/protocols/YSF/YsfLink.h). Receive only
+#   unless C62_YSF_TX is enabled. Its log lines go to the TETRA log.
+option(C62_YSF "YSF receive mode" ON)
+# C62_YSF_VOICE: play YSF AMBE/IMBE speech, decoded by mbelib-neo
+#   (lib/mbelib-neo, YsfSpeech.h). Off by default and left out of the release
+#   binaries: executables built from it may be covered by patents
+#   (lib/mbelib-neo/README.OpenRTX). Needs C62_YSF.
+option(C62_YSF_VOICE "YSF AMBE/IMBE speech, with mbelib-neo" OFF)
+option(C62_YSF_TX "YSF DN transmit" OFF)
 set(C62_DMR_TX_SRC 37271 CACHE STRING "DMR transmit test: this radio's ID")
 set(C62_DMR_TX_TG 37270 CACHE STRING "DMR transmit test: talkgroup called")
 set(C62_REG43_SWEEP_MS 1400 CACHE STRING "REG_43 sweep dwell time, ms")
@@ -285,6 +308,12 @@ target_compile_definitions(app PRIVATE CONFIG_CHEDITS)
 # FM fast copy (CONFIG_FAST_COPY in hwconfig.h)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/fast_copy.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/spectrum.c)
+# APRS receive (CONFIG_APRS in hwconfig.h)
+target_sources(app PRIVATE
+  ${OPENRTX_ROOT}/openrtx/src/core/aprs.c
+  ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_APRS.cpp
+  ${OPENRTX_ROOT}/openrtx/src/protocols/APRS/Afsk.c
+  ${OPENRTX_ROOT}/openrtx/src/protocols/APRS/Ax25.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/bcast.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/replay.c)
 target_sources(app PRIVATE ${OPENRTX_ROOT}/openrtx/src/core/dtmf.c)
@@ -314,8 +343,7 @@ if(C62_DMR)
   if(C62_DMR_TX)
     target_sources(app PRIVATE
       ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTx.c
-      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrMod.c
-      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTxVoice.c)
+      ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrMod.c)
     if(C62_NXDN AND C62_NXDN_TX)
       target_sources(app PRIVATE
         ${OPENRTX_ROOT}/openrtx/src/protocols/NXDN/NxdnTx.c)
@@ -324,84 +352,150 @@ if(C62_DMR)
     target_compile_definitions(app PRIVATE CONFIG_DMR_TX
       C62_DMR_TX_SRC=${C62_DMR_TX_SRC} C62_DMR_TX_TG=${C62_DMR_TX_TG})
   endif()
-  if(C62_DMR_VOICE)
-    # mbelib-neo's AMBE+2 decoder and the FFT it uses (lib/mbelib-neo/
-    # README.OpenRTX): built for speed, its allocations and its large cache
-    # in PSRAM
-    set(MBELIB_NEO ${OPENRTX_ROOT}/lib/mbelib-neo)
-    set(MBELIB_SOURCES
-        ${MBELIB_NEO}/src/core/mbelib.c
-        ${MBELIB_NEO}/src/core/mbe_voiced.c
-        ${MBELIB_NEO}/src/core/mbe_pcm_convert.c
-        ${MBELIB_NEO}/src/core/mbe_adaptive.c
-        ${MBELIB_NEO}/src/core/mbe_subframe.c
-        ${MBELIB_NEO}/src/core/mbe_unvoiced_fft.c
-        ${MBELIB_NEO}/src/core/mbe_cpu.c
-        ${MBELIB_NEO}/src/ambe/ambe3600x2450.c
-        ${MBELIB_NEO}/src/ambe/ambe3600x2400.c
-        ${MBELIB_NEO}/src/ambe/ambe_common.c
-        ${MBELIB_NEO}/src/ecc/ecc.c
-        ${MBELIB_NEO}/src/ecc/ecc_const.c
-        ${MBELIB_NEO}/src/ecc/ecc_soft.c
-        ${MBELIB_NEO}/src/ecc/ecc_soft_search.c
-        ${MBELIB_NEO}/src/imbe/imbe7200x4400.c
-        ${MBELIB_NEO}/pffft/src/pffft.c
-        ${MBELIB_NEO}/pffft/src/pffft_common.c
-        ${MBELIB_NEO}/openrtx_alloc.c
-    )
-    # With DMR transmit, its AMBE+2 encoder too: speech in the calls sent
-    if(C62_DMR_TX)
+endif()
+
+if((C62_DMR AND C62_DMR_TX) OR (C62_P25 AND C62_P25_TX)
+   OR (C62_YSF AND C62_YSF_TX))
+  target_sources(app PRIVATE
+    ${OPENRTX_ROOT}/openrtx/src/protocols/DMR/DmrTxVoice.c)
+endif()
+
+if(C62_P25)
+  target_sources(app PRIVATE
+    ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Fec.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Demod.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Link.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Status.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Speech.c
+    ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_P25.cpp)
+  target_compile_definitions(app PRIVATE CONFIG_P25)
+  if(C62_P25_TRUNK)
+    target_sources(app PRIVATE
+      ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Trunk.c)
+    target_compile_definitions(app PRIVATE CONFIG_P25_TRUNK)
+  endif()
+  if(C62_P25_VOICE)
+    target_compile_definitions(app PRIVATE CONFIG_P25_VOICE)
+  endif()
+  if(C62_P25_TX)
+    target_sources(app PRIVATE
+      ${OPENRTX_ROOT}/openrtx/src/protocols/P25/P25Tx.c)
+    target_compile_definitions(app PRIVATE CONFIG_P25_TX)
+  endif()
+endif()
+
+if(C62_YSF)
+  target_sources(app PRIVATE
+    ${OPENRTX_ROOT}/openrtx/src/protocols/YSF/YsfFec.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/YSF/YsfDemod.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/YSF/YsfLink.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/YSF/YsfStatus.c
+    ${OPENRTX_ROOT}/openrtx/src/protocols/YSF/YsfSpeech.c
+    ${OPENRTX_ROOT}/openrtx/src/rtx/OpMode_YSF.cpp)
+  target_compile_definitions(app PRIVATE CONFIG_YSF)
+  if(C62_YSF_VOICE)
+    target_compile_definitions(app PRIVATE CONFIG_YSF_VOICE)
+  endif()
+  if(C62_YSF_TX)
+    target_sources(app PRIVATE
+      ${OPENRTX_ROOT}/openrtx/src/protocols/YSF/YsfTx.c)
+    target_compile_definitions(app PRIVATE CONFIG_YSF_TX)
+  endif()
+endif()
+
+if((C62_DMR AND C62_DMR_VOICE) OR (C62_P25 AND C62_P25_VOICE)
+   OR (C62_YSF AND C62_YSF_VOICE))
+  # mbelib-neo's AMBE+2 and IMBE decoders and the FFT they use
+  # (lib/mbelib-neo/README.OpenRTX): built for speed, their allocations,
+  # DCT caches, and shared speech buffers in PSRAM/DTCM
+  set(MBELIB_NEO ${OPENRTX_ROOT}/lib/mbelib-neo)
+  set(MBELIB_SOURCES
+      ${MBELIB_NEO}/src/core/mbelib.c
+      ${MBELIB_NEO}/src/core/mbe_voiced.c
+      ${MBELIB_NEO}/src/core/mbe_pcm_convert.c
+      ${MBELIB_NEO}/src/core/mbe_adaptive.c
+      ${MBELIB_NEO}/src/core/mbe_subframe.c
+      ${MBELIB_NEO}/src/core/mbe_unvoiced_fft.c
+      ${MBELIB_NEO}/src/core/mbe_cpu.c
+      ${MBELIB_NEO}/src/ambe/ambe3600x2450.c
+      ${MBELIB_NEO}/src/ambe/ambe3600x2400.c
+      ${MBELIB_NEO}/src/ambe/ambe_common.c
+      ${MBELIB_NEO}/src/ecc/ecc.c
+      ${MBELIB_NEO}/src/ecc/ecc_const.c
+      ${MBELIB_NEO}/src/ecc/ecc_soft.c
+      ${MBELIB_NEO}/src/ecc/ecc_soft_search.c
+      ${MBELIB_NEO}/src/imbe/imbe7200x4400.c
+      ${MBELIB_NEO}/pffft/src/pffft.c
+      ${MBELIB_NEO}/pffft/src/pffft_common.c
+      ${MBELIB_NEO}/openrtx_alloc.c
+  )
+  # With DMR/YSF/P25 transmit, build the mbelib-neo speech encoders
+  set(C62_ANY_TX_VOICE OFF)
+  if((C62_DMR AND C62_DMR_VOICE AND C62_DMR_TX)
+     OR (C62_YSF AND C62_YSF_VOICE AND C62_YSF_TX)
+     OR (C62_P25 AND C62_P25_VOICE AND C62_P25_TX))
+    set(C62_ANY_TX_VOICE ON)
+    list(APPEND MBELIB_SOURCES
+        ${MBELIB_NEO}/src/ambe/ambe3600x2450_enc.c
+        ${MBELIB_NEO}/src/ambe/ambe3600x2400_enc.c
+        ${MBELIB_NEO}/src/ambe/ambe_encoder.c
+        ${MBELIB_NEO}/src/ambe/ambe_enc_search.c
+        ${MBELIB_NEO}/src/core/mbe_encoder.c
+        ${MBELIB_NEO}/src/core/mbe_speech_analysis.c
+        ${MBELIB_NEO}/src/core/mbe_tone_detect.c
+        ${MBELIB_NEO}/src/core/mbe_tone_fit.c)
+    if(C62_P25 AND C62_P25_VOICE AND C62_P25_TX)
       list(APPEND MBELIB_SOURCES
-          ${MBELIB_NEO}/src/ambe/ambe3600x2450_enc.c
-          ${MBELIB_NEO}/src/ambe/ambe3600x2400_enc.c
-          ${MBELIB_NEO}/src/ambe/ambe_encoder.c
-          ${MBELIB_NEO}/src/ambe/ambe_enc_search.c
-          ${MBELIB_NEO}/src/core/mbe_encoder.c
-          ${MBELIB_NEO}/src/core/mbe_speech_analysis.c
-          ${MBELIB_NEO}/src/core/mbe_tone_detect.c
-          ${MBELIB_NEO}/src/core/mbe_tone_fit.c)
+          ${MBELIB_NEO}/src/imbe/imbe7200x4400_enc.c)
     endif()
-    # In single precision (openrtx_float.h): its doubles ran in software on
-    # the single-precision FPU, 70% of the decoder's time. Not PFFFT, which
-    # takes long double for its twiddles, once, and has no doubles to share
-    set(MBELIB_DOUBLE_SOURCES
-        ${MBELIB_NEO}/pffft/src/pffft.c
-        ${MBELIB_NEO}/pffft/src/pffft_common.c
-        ${MBELIB_NEO}/openrtx_alloc.c)
-    set(MBELIB_FLOAT_SOURCES ${MBELIB_SOURCES})
-    list(REMOVE_ITEM MBELIB_FLOAT_SOURCES ${MBELIB_DOUBLE_SOURCES})
-    set_source_files_properties(${MBELIB_FLOAT_SOURCES} PROPERTIES
-      COMPILE_OPTIONS
-        "-include;${MBELIB_NEO}/openrtx_float.h;-fsingle-precision-constant")
-    # A library of its own, so that its options apply to its sources only;
-    # with the Zephyr compiler flags, as libtetra
-    add_library(mbelib_neo STATIC ${MBELIB_SOURCES})
-    target_compile_options(mbelib_neo PRIVATE
-      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_OPTIONS>
-      -O2 -w -include ${MBELIB_NEO}/openrtx_alloc.h
-      # Speed on the C62 (11 ms a frame before): fused multiply-adds, which
-      # -std=c99 (ISO) leaves off, and sqrtf() as the FPU's instruction
-      # rather than a call that sets errno; the last bits of rounding change
-      -ffp-contract=fast -fno-math-errno)
-    target_compile_definitions(mbelib_neo PRIVATE
-      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_DEFINITIONS>
-      MBE_OPENRTX MBE_STATIC PFFFT_STATIC_DEFINE PFFFT_SIMD_DISABLE=1)
-    target_include_directories(mbelib_neo PRIVATE
-      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_INCLUDE_DIRECTORIES>
-      ${MBELIB_NEO}/include
-      ${MBELIB_NEO}/src/internal
-      ${MBELIB_NEO}/pffft/include
-      ${MBELIB_NEO}/pffft/include/pffft
-      ${MBELIB_NEO}/pffft/src)
-    target_include_directories(mbelib_neo SYSTEM PRIVATE
-      $<TARGET_PROPERTY:zephyr_interface,INTERFACE_SYSTEM_INCLUDE_DIRECTORIES>)
-    target_link_libraries(app PRIVATE mbelib_neo)
-    target_include_directories(app PRIVATE ${MBELIB_NEO}/include)
-    target_compile_definitions(app PRIVATE MBE_STATIC)
+  endif()
+  # In single precision (openrtx_float.h): its doubles ran in software on
+  # the single-precision FPU, 70% of the decoder's time. Not PFFFT, which
+  # takes long double for its twiddles, once, and has no doubles to share
+  set(MBELIB_DOUBLE_SOURCES
+      ${MBELIB_NEO}/pffft/src/pffft.c
+      ${MBELIB_NEO}/pffft/src/pffft_common.c
+      ${MBELIB_NEO}/openrtx_alloc.c)
+  set(MBELIB_FLOAT_SOURCES ${MBELIB_SOURCES})
+  list(REMOVE_ITEM MBELIB_FLOAT_SOURCES ${MBELIB_DOUBLE_SOURCES})
+  set_source_files_properties(${MBELIB_FLOAT_SOURCES} PROPERTIES
+    COMPILE_OPTIONS
+      "-include;${MBELIB_NEO}/openrtx_float.h;-fsingle-precision-constant")
+  # A library of its own, so that its options apply to its sources only;
+  # with the Zephyr compiler flags, as libtetra
+  add_library(mbelib_neo STATIC ${MBELIB_SOURCES})
+  add_dependencies(mbelib_neo
+    syscall_list_h_target driver_validation_h_target kobj_types_h_target)
+  target_compile_options(mbelib_neo PRIVATE
+    $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_OPTIONS>
+    -O2 -w -include ${MBELIB_NEO}/openrtx_alloc.h
+    # Speed on the C62 (11 ms a frame before): fused multiply-adds, which
+    # -std=c99 (ISO) leaves off, and sqrtf() as the FPU's instruction
+    # rather than a call that sets errno; the last bits of rounding change
+    -ffp-contract=fast -fno-math-errno)
+  target_compile_definitions(mbelib_neo PRIVATE
+    $<TARGET_PROPERTY:zephyr_interface,INTERFACE_COMPILE_DEFINITIONS>
+    MBE_OPENRTX MBE_STATIC PFFFT_STATIC_DEFINE PFFFT_SIMD_DISABLE=1)
+  target_include_directories(mbelib_neo PRIVATE
+    $<TARGET_PROPERTY:zephyr_interface,INTERFACE_INCLUDE_DIRECTORIES>
+    ${MBELIB_NEO}/include
+    ${MBELIB_NEO}/src/internal
+    ${MBELIB_NEO}/pffft/include
+    ${MBELIB_NEO}/pffft/include/pffft
+    ${MBELIB_NEO}/pffft/src)
+  target_include_directories(mbelib_neo SYSTEM PRIVATE
+    $<TARGET_PROPERTY:zephyr_interface,INTERFACE_SYSTEM_INCLUDE_DIRECTORIES>)
+  target_link_libraries(app PRIVATE mbelib_neo)
+  target_include_directories(app PRIVATE ${MBELIB_NEO}/include)
+  target_compile_definitions(app PRIVATE MBE_STATIC)
+  if(C62_DMR AND C62_DMR_VOICE)
     target_compile_definitions(app PRIVATE CONFIG_DMR_VOICE)
-    if(C62_DMR_TX)
-      target_compile_definitions(mbelib_neo PRIVATE MBE_OPENRTX_ENCODER)
-      target_compile_definitions(app PRIVATE CONFIG_DMR_TX_VOICE)
+  endif()
+  if(C62_ANY_TX_VOICE)
+    target_compile_definitions(mbelib_neo PRIVATE MBE_OPENRTX_ENCODER)
+    target_compile_definitions(app PRIVATE CONFIG_DMR_TX_VOICE)
+    if(C62_P25 AND C62_P25_VOICE AND C62_P25_TX)
+      target_compile_definitions(app PRIVATE CONFIG_P25_TX_VOICE)
     endif()
   endif()
 endif()
@@ -431,7 +525,10 @@ endif()
 
 message(STATUS "C62: wide RX ${C62_WIDE_RX}, DMR ${C62_DMR} "
                "(voice ${C62_DMR_VOICE}, tx ${C62_DMR_TX}), NXDN ${C62_NXDN} "
-               "(tx ${C62_NXDN_TX}), TETRA ${C62_TETRA} "
+               "(tx ${C62_NXDN_TX}), P25 ${C62_P25} "
+               "(trunk ${C62_P25_TRUNK}, voice ${C62_P25_VOICE}, tx ${C62_P25_TX}), "
+               "YSF ${C62_YSF} (voice ${C62_YSF_VOICE}, tx ${C62_YSF_TX}), "
+               "TETRA ${C62_TETRA} "
                "(speech ${C62_TETRA_SPEECH}, follow ${C62_TETRA_FOLLOW}, "
                "roam ${C62_TETRA_ROAM}), REG_43 sweep ${C62_REG43_SWEEP}, "
                "baseband dump ${C62_BASEBAND_DUMP} "
