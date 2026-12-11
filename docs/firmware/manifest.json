@@ -1,0 +1,39 @@
+{
+  "version": "Ultra 62 v1.0.0",
+  "updated": "2026-12-11",
+  "burner": {
+    "file": "burner_venus.bin",
+    "size": 38724,
+    "md5": "f3123f6242a1820c06487940ea2e8c53"
+  },
+  "dsp": {
+    "file": "dsp_firmware.bin",
+    "address": 1048576,
+    "size": 466832,
+    "md5": "aeadbc2d6addc0bda6c2973c84c2f4f9"
+  },
+  "variants": [
+    {
+      "id": "full",
+      "name": "Ultra 62 Full",
+      "badge": "Recommended",
+      "tagline": "All Modes + Digital Voice + TX",
+      "description": "FM, Band Scope, APRS RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, TETRA, NXDN, and M17.",
+      "file": "ultra62-full.bin",
+      "address": 0,
+      "size": 857688,
+      "md5": "18482f87a5afaa93e65e3c3bf7f54d11"
+    },
+    {
+      "id": "novoice",
+      "name": "Ultra 62 No-Voice",
+      "badge": "Patent-Free",
+      "tagline": "All Modes without AMBE/IMBE Vocoders",
+      "description": "FM, Band Scope, APRS RX/TX, M17, TETRA, plus P25, YSF, DMR, and NXDN digital metadata without vocoder audio.",
+      "file": "ultra62-novoice.bin",
+      "address": 0,
+      "size": 591536,
+      "md5": "49badd741aa0500662a76c269b175aee"
+    }
+  ]
+}

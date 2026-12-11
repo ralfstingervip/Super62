@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Simple browser-based firmware flasher for Ultra 62 custom firmware on the Retevis C62 handheld radio. No drivers or command-line tools required.">
+  <title>Ultra 62 — Retevis C62 Web Flasher</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='3' y='3' width='58' height='58' rx='11' fill='none' stroke='%23fab413' stroke-width='3'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='800' font-size='26' fill='%23fab413'%3EU62%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="page">
+    <!-- Hero Header -->
+    <header class="hero">
+      <div class="hero-top">
+        <div class="brand">
+          <span class="brand-badge" aria-hidden="true">ULTRA 62</span>
+          <div>
+            <h1>Ultra 62 Web Flasher</h1>
+            <p class="subtitle">Retevis C62 browser flasher &mdash; plug in, pick a firmware, and click flash.</p>
+          </div>
+        </div>
+        <nav class="hero-links" aria-label="Project links">
+          <a class="link-btn" href="https://github.com/ralfstingervip/Ultra62" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+          <a class="link-btn" href="https://github.com/ralfstingervip/Ultra62#readme" target="_blank" rel="noopener noreferrer">Full Guide</a>
+        </nav>
+      </div>
+
+      <ul class="pill-strip" aria-label="Supported radio modes">
+        <li>Band Scope</li>
+        <li>APRS</li>
+        <li>P25 Trunking</li>
+        <li>YSF</li>
+        <li>DMR</li>
+        <li>TETRA</li>
+        <li>M17</li>
+        <li>NXDN</li>
+        <li>FM</li>
+      </ul>
+    </header>
+
+    <!-- Browser Compatibility Banner (shown automatically when navigator.serial is unavailable) -->
+    <section id="browser-banner" class="banner banner-warn hidden" role="alert">
+      <div class="banner-icon" aria-hidden="true">!</div>
+      <div class="banner-body">
+        <h2>Desktop Chrome, Edge, or Opera Required</h2>
+        <p>
+          Your current browser does not support <strong>Web Serial</strong> (required to talk to the USB programming cable).
+          Please open this page in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Opera</strong> on Windows, macOS, Linux, or Chromebook.
+        </p>
+        <p class="banner-sub">
+          Prefer the command line? Follow the
+          <a href="https://github.com/ralfstingervip/Ultra62#readme" target="_blank" rel="noopener noreferrer"><code>cskburn</code> CLI instructions on GitHub</a>.
+        </p>
+      </div>
+    </section>
+
+    <main class="steps-stack">
+      <!-- STEP 1: Burn Mode -->
+      <section class="step-card" id="step-1">
+        <div class="step-header">
+          <span class="step-num" aria-hidden="true">1</span>
+          <div>
+            <h2>Put Radio in Burn Mode</h2>
+            <p class="step-lead">Your C62 must be in Burn Mode before the browser can connect to it.</p>
+          </div>
+        </div>
+
+        <ol class="burn-checklist">
+          <li>
+            <span class="check-num">1</span>
+            <span>Turn the radio <strong>OFF</strong>.</span>
+          </li>
+          <li>
+            <span class="check-num">2</span>
+            <span>Plug your 2-pin Kenwood USB cable <strong>all the way in</strong> until flush.</span>
+          </li>
+          <li>
+            <span class="check-num">3</span>
+            <span><strong>Hold the lower side key</strong> (the button directly below PTT).</span>
+          </li>
+          <li>
+            <span class="check-num">4</span>
+            <span>Turn the radio <strong>ON</strong>, release after 1 sec &mdash; the screen stays <strong>dark</strong>.</span>
+          </li>
+        </ol>
+
+        <div class="callout-row">
+          <div class="callout callout-danger" role="note">
+            <strong>Do not press PTT while flashing.</strong> Pressing PTT interrupts serial communication.
+          </div>
+          <div class="callout callout-info" role="note">
+            <strong>Tip:</strong> Repeat Burn Mode before each separate action (for example, once before backing up, and again before flashing).
+          </div>
+        </div>
+      </section>
+
+      <!-- STEP 2: Backup & Restore -->
+      <section class="step-card" id="step-2">
+        <div class="step-header">
+          <span class="step-num" aria-hidden="true">2</span>
+          <div>
+            <div class="title-row">
+              <h2>Back Up Stock Radio</h2>
+              <span class="tag tag-recommended">Recommended First Time</span>
+            </div>
+            <p class="step-lead">Saves your radio's unique 4&nbsp;MB factory calibration and stock firmware so you can always restore it later.</p>
+          </div>
+        </div>
+
+        <div class="action-bar">
+          <button type="button" id="btn-backup" class="btn btn-secondary" data-serial-action>
+            Back Up Radio (4&nbsp;MB)
+          </button>
+          <span class="action-hint">Takes ~6&ndash;7 minutes &bull; Auto-downloads &amp; verifies MD5</span>
+        </div>
+
+        <!-- Backup / Restore Progress & Result Area -->
+        <div id="backup-progress-box" class="progress-box hidden" aria-live="polite">
+          <div class="progress-meta">
+            <span id="backup-status-text" class="status-text">Preparing...</span>
+            <span id="backup-eta-text" class="eta-text"></span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="backup-progress-bar-wrap">
+            <div id="backup-progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="progress-foot">
+            <span id="backup-bytes-text" class="mono-muted"></span>
+            <span id="backup-pct-text" class="mono-strong">0%</span>
+          </div>
+        </div>
+
+        <div id="backup-result" class="result-banner hidden" aria-live="polite"></div>
+
+        <!-- Collapsible Restore Stock Backup -->
+        <details class="sub-details" id="restore-details">
+          <summary>Need to restore a 4&nbsp;MB backup?</summary>
+          <div class="details-body">
+            <p class="helper-text">
+              Select a full <code>4,194,304</code>-byte backup file (<code>c62-backup-*.bin</code>) to restore your radio to its saved state.
+              Remember to put the radio in Burn Mode first.
+            </p>
+            <div class="file-row">
+              <label class="file-picker-btn" for="restore-file-input">Choose 4&nbsp;MB Backup (.bin)</label>
+              <input type="file" id="restore-file-input" accept=".bin,application/octet-stream" class="sr-only">
+              <span id="restore-file-meta" class="file-meta">No file selected</span>
+            </div>
+            <div class="action-bar compact">
+              <button type="button" id="btn-restore" class="btn btn-danger-outline" data-serial-action disabled>
+                Restore Stock Backup
+              </button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <!-- STEP 3: Flash Ultra 62 -->
+      <section class="step-card step-card-primary" id="step-3">
+        <div class="step-header">
+          <span class="step-num step-num-accent" aria-hidden="true">3</span>
+          <div>
+            <h2>Flash Ultra 62 Firmware</h2>
+            <p class="step-lead">Choose your firmware edition below, then click <strong>Connect &amp; Flash Radio</strong>.</p>
+          </div>
+        </div>
+
+        <!-- Firmware Variant Radio Cards -->
+        <fieldset class="variant-fieldset">
+          <legend class="sr-only">Select firmware variant</legend>
+          <div class="variant-grid" id="variant-grid">
+            <label class="variant-card selected" data-variant="full">
+              <input type="radio" name="fw-variant" value="full" checked>
+              <div class="variant-top">
+                <span class="variant-title" id="variant-full-name">Ultra 62 Full</span>
+                <span class="tag tag-accent" id="variant-full-badge">Recommended</span>
+              </div>
+              <div class="variant-tagline" id="variant-full-tagline">All Modes + Digital Voice + TX</div>
+              <p class="variant-desc" id="variant-full-desc">
+                FM, Band Scope, APRS RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, TETRA, NXDN, and M17.
+              </p>
+              <div class="variant-meta mono-muted" id="variant-full-meta">ultra62-full.bin</div>
+            </label>
+
+            <label class="variant-card" data-variant="novoice">
+              <input type="radio" name="fw-variant" value="novoice">
+              <div class="variant-top">
+                <span class="variant-title" id="variant-novoice-name">Ultra 62 No-Voice</span>
+                <span class="tag tag-muted" id="variant-novoice-badge">Patent-Free</span>
+              </div>
+              <div class="variant-tagline" id="variant-novoice-tagline">All Modes without AMBE/IMBE Vocoders</div>
+              <p class="variant-desc" id="variant-novoice-desc">
+                FM, Band Scope, APRS RX/TX, M17, TETRA, plus P25, YSF, DMR, and NXDN digital metadata without vocoder audio.
+              </p>
+              <div class="variant-meta mono-muted" id="variant-novoice-meta">ultra62-novoice.bin</div>
+            </label>
+
+            <label class="variant-card" data-variant="custom">
+              <input type="radio" name="fw-variant" value="custom">
+              <div class="variant-top">
+                <span class="variant-title">Custom Firmware (.bin)</span>
+                <span class="tag tag-muted">Advanced</span>
+              </div>
+              <div class="variant-tagline">Flash your own compiled binary</div>
+              <p class="variant-desc">
+                Pick a local <code>.bin</code> firmware image (up to 1&nbsp;MB) to write to <code>0x000000</code>.
+              </p>
+              <div class="variant-meta mono-muted" id="variant-custom-meta">Max 1,048,576 bytes</div>
+            </label>
+          </div>
+        </fieldset>
+
+        <!-- Custom Firmware Picker (revealed when Custom is selected) -->
+        <div id="custom-fw-box" class="inline-picker hidden">
+          <div class="file-row">
+            <label class="file-picker-btn" for="custom-fw-input">Choose Firmware (.bin)</label>
+            <input type="file" id="custom-fw-input" accept=".bin,application/octet-stream" class="sr-only">
+            <span id="custom-fw-meta" class="file-meta">No custom firmware selected</span>
+          </div>
+        </div>
+
+        <!-- DSP Firmware Checkbox -->
+        <label class="checkbox-card" for="chk-include-dsp">
+          <input type="checkbox" id="chk-include-dsp" checked>
+          <span class="checkbox-copy">
+            <strong>First time flashing? Include DSP Firmware (<code>dsp_firmware.bin</code>)</strong>
+            <span class="helper-text" id="dsp-helper-text">Uncheck if you already have Ultra 62 or Super62 installed to flash faster.</span>
+          </span>
+        </label>
+
+        <!-- Optional Channel List -->
+        <details class="sub-details" id="channels-details">
+          <summary>Optional: Flash a Channel List (<code>channels.bin</code>)</summary>
+          <div class="details-body">
+            <p class="helper-text">
+              Writes an optional channel list (up to 64&nbsp;KB) to <code>0x2C0000</code> during the same flash session.
+            </p>
+            <div class="file-row">
+              <label class="file-picker-btn" for="channels-file-input">Choose Channel List (.bin)</label>
+              <input type="file" id="channels-file-input" accept=".bin,application/octet-stream" class="sr-only">
+              <span id="channels-file-meta" class="file-meta">None selected (keeps existing channels)</span>
+              <button type="button" id="btn-clear-channels" class="btn-text hidden">Clear</button>
+            </div>
+          </div>
+        </details>
+
+        <!-- Flash Plan Summary + Primary CTA -->
+        <div class="flash-launch">
+          <div id="flash-plan-summary" class="plan-summary mono-muted">
+            Will write: DSP Firmware (0x100000) &rarr; Ultra 62 Full (0x000000)
+          </div>
+          <button type="button" id="btn-flash" class="btn btn-primary btn-lg" data-serial-action>
+            Connect &amp; Flash Radio
+          </button>
+        </div>
+
+        <!-- Step Indicator -->
+        <ol class="phase-tracker hidden" id="flash-phases" aria-label="Flashing stages">
+          <li data-phase="connect"><span class="phase-dot"></span>Connecting</li>
+          <li data-phase="burner"><span class="phase-dot"></span>Loading Burner</li>
+          <li data-phase="write"><span class="phase-dot"></span>Writing</li>
+          <li data-phase="verify"><span class="phase-dot"></span>Verifying MD5</li>
+          <li data-phase="done"><span class="phase-dot"></span>Done!</li>
+        </ol>
+
+        <!-- Flash Progress Box -->
+        <div id="flash-progress-box" class="progress-box hidden" aria-live="polite">
+          <div class="progress-meta">
+            <span id="flash-status-text" class="status-text">Ready</span>
+            <span id="flash-eta-text" class="eta-text"></span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="flash-progress-bar-wrap">
+            <div id="flash-progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="progress-foot">
+            <span id="flash-bytes-text" class="mono-muted"></span>
+            <span id="flash-pct-text" class="mono-strong">0%</span>
+          </div>
+        </div>
+
+        <!-- Post-Flash Success / Error Banner -->
+        <div id="flash-result" class="result-banner hidden" aria-live="polite"></div>
+
+        <!-- Expandable Activity Log -->
+        <details class="log-details" id="log-details">
+          <summary>
+            <span>Activity Log</span>
+            <span id="log-count" class="log-count">0 entries</span>
+          </summary>
+          <div class="log-toolbar">
+            <span class="helper-text">Plain-English record of serial steps &amp; MD5 verification.</span>
+            <div class="log-actions">
+              <button type="button" id="btn-copy-log" class="btn-text">Copy Log</button>
+              <button type="button" id="btn-clear-log" class="btn-text">Clear</button>
+            </div>
+          </div>
+          <pre id="activity-log" class="activity-log" aria-live="off">Ready. Put your radio in Burn Mode when you're ready to start.</pre>
+        </details>
+      </section>
+    </main>
+
+    <!-- What's New & Troubleshooting -->
+    <section class="info-section" aria-label="Features and troubleshooting">
+      <div class="info-block">
+        <h2 class="section-heading">What's New in Ultra 62</h2>
+        <div class="mini-grid">
+          <article class="mini-card">
+            <h3>Live Band Scope</h3>
+            <p>Real-time RF spectrum sweep directly on the C62 screen so you can spot active frequencies at a glance.</p>
+          </article>
+          <article class="mini-card">
+            <h3>APRS RX &amp; TX</h3>
+            <p>Built-in 1200-baud AFSK packet radio with APRS beacons, message decode, and transmission right from the handheld.</p>
+          </article>
+          <article class="mini-card">
+            <h3>P25 Phase 1 &amp; Trunking</h3>
+            <p>Full P25 conventional and control-channel trunking support with IMBE voice decode and TX in the Full edition.</p>
+          </article>
+          <article class="mini-card">
+            <h3>Multi-Mode Digital</h3>
+            <p>YSF (DN/VW + TX), DMR Voice &amp; TX, TETRA, NXDN, M17, and classic analog FM in one pocket radio.</p>
+          </article>
+        </div>
+      </div>
+
+      <div class="info-block">
+        <h2 class="section-heading">Quick Troubleshooting</h2>
+        <div class="mini-grid">
+          <article class="mini-card">
+            <h3>Radio won't connect?</h3>
+            <p>Confirm the screen is <strong>completely dark</strong> after holding the lower side key and turning the knob ON. Close CHIRP, CPS, or other serial apps.</p>
+          </article>
+          <article class="mini-card">
+            <h3>No serial port listed?</h3>
+            <p>Most Kenwood 2-pin cables use a CH340, CP2102, or FTDI chip. Make sure the cable is seated firmly and try another USB port.</p>
+          </article>
+          <article class="mini-card">
+            <h3>Screen turned on normally?</h3>
+            <p>You held the wrong key or released too early. Turn the radio OFF, hold the <strong>lower side key</strong> (below PTT), turn ON, and wait 1 second.</p>
+          </article>
+          <article class="mini-card">
+            <h3>Interrupted mid-flash?</h3>
+            <p>The bootloader in ROM cannot be bricked. Just turn the radio OFF, re-enter Burn Mode, and click <strong>Connect &amp; Flash Radio</strong> again.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+      <p>
+        Built for the Retevis C62 community. Credits:
+        <strong>RSV (Ultra 62)</strong> &middot;
+        <strong>Jackson Zhou (Super62)</strong> &middot;
+        <strong>SP5WWP</strong> &middot;
+        <strong>OpenRTX</strong> &middot;
+        <strong>LISTENAI cskburn</strong>
+      </p>
+      <p class="footer-links">
+        <a href="https://github.com/ralfstingervip/Ultra62" target="_blank" rel="noopener noreferrer">github.com/ralfstingervip/Ultra62</a>
+        &middot;
+        <a href="https://github.com/ralfstingervip/Ultra62/issues" target="_blank" rel="noopener noreferrer">Report an Issue</a>
+      </p>
+    </footer>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
