@@ -158,7 +158,8 @@ void vp_announceBandwidth(const uint8_t bandwidth,
     }
 
     char *bandwidths[] = { "12.5", "25" };
-    vp_queueString(bandwidths[bandwidth], vpAnnounceCommonSymbols);
+    vp_queueString(bandwidths[bandwidth < 2 ? bandwidth : 0],
+                   vpAnnounceCommonSymbols);
     vp_queuePrompt(PROMPT_KILOHERTZ);
     playIfNeeded(flags);
 }
@@ -225,10 +226,12 @@ void vp_announceChannelSummary(const channel_t *channel,
                 vp_announceBandwidth(channel->bandwidth, localFlags);
                 addSilenceIfNeeded(localFlags);
 
-                if (channel->fm.rxToneEn || channel->fm.txToneEn) {
-                    vp_announceCTCSS(channel->fm.rxToneEn, channel->fm.rxTone,
-                                     channel->fm.txToneEn, channel->fm.txTone,
-                                     localFlags);
+                if ((channel->fm.rxToneEn && !channel->rxDcs)
+                    || (channel->fm.txToneEn && !channel->txDcs)) {
+                    vp_announceCTCSS(channel->fm.rxToneEn && !channel->rxDcs,
+                                     channel->fm.rxTone,
+                                     channel->fm.txToneEn && !channel->txDcs,
+                                     channel->fm.txTone, localFlags);
                 }
             } break;
 
@@ -346,7 +349,8 @@ void vp_announceCTCSS(const bool rxToneEnabled, const uint8_t rxTone,
     char buffer[16] = "\0";
 
     // If the rx and tx tones are the same and both are enabled, just say Tone.
-    if ((rxToneEnabled && txToneEnabled) && (rxTone == txTone)) {
+    if ((rxToneEnabled && txToneEnabled) && (rxTone == txTone)
+        && (rxTone < CTCSS_FREQ_NUM)) {
         if (flags & vpqIncludeDescriptions)
             vp_queuePrompt(PROMPT_TONE);
 
@@ -361,7 +365,7 @@ void vp_announceCTCSS(const bool rxToneEnabled, const uint8_t rxTone,
     }
 
     // Speak the individual rx and tx tones.
-    if (rxToneEnabled) {
+    if (rxToneEnabled && (rxTone < CTCSS_FREQ_NUM)) {
         if (flags & vpqIncludeDescriptions) {
             vp_queuePrompt(PROMPT_RECEIVE);
             vp_queuePrompt(PROMPT_TONE);
@@ -373,7 +377,7 @@ void vp_announceCTCSS(const bool rxToneEnabled, const uint8_t rxTone,
         vp_queueString(buffer, vpAnnounceCommonSymbols);
         vp_queuePrompt(PROMPT_HERTZ);
     }
-    if (txToneEnabled) {
+    if (txToneEnabled && (txTone < CTCSS_FREQ_NUM)) {
         if (flags & vpqIncludeDescriptions) {
             vp_queuePrompt(PROMPT_TRANSMIT);
             vp_queuePrompt(PROMPT_TONE);

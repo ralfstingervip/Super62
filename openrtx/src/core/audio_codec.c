@@ -129,8 +129,13 @@ int codec_popFrame(uint8_t *frame, const bool blocking)
 
     // Blocking call: wait until some data is pushed
     pthread_mutex_lock(&data_mutex);
-    while (numElements == 0) {
+    while ((numElements == 0) && running) {
         pthread_cond_wait(&wakeup_cond, &data_mutex);
+    }
+
+    if (numElements == 0) {
+        pthread_mutex_unlock(&data_mutex);
+        return -EPERM;
     }
 
     element = dataBuffer[readPos];
@@ -161,8 +166,13 @@ int codec_pushFrame(const uint8_t *frame, const bool blocking)
 
     // Blocking call: wait until there is some free space
     pthread_mutex_lock(&data_mutex);
-    while (numElements >= BUF_SIZE) {
+    while ((numElements >= BUF_SIZE) && running) {
         pthread_cond_wait(&wakeup_cond, &data_mutex);
+    }
+
+    if (running == false) {
+        pthread_mutex_unlock(&data_mutex);
+        return -EPERM;
     }
 
     // There is free space, push data into the queue
@@ -178,14 +188,19 @@ static void *encodeFunc(void *arg)
 {
     streamId iStream;
     pathId iPath = *((pathId *)arg);
-    struct CODEC2 *codec2;
+    struct CODEC2 *codec2 = NULL;
+    stream_sample_t *adcBuf = NULL;
     struct dcBlock dcBlock;
     struct decimatorState decimator;
 
+    codec2 = codec2_create(CODEC2_MODE_3200);
+    if (codec2 == NULL)
+        goto exit;
+
     // Allocate on the heap, as the stack isn't big enough for oversampling
     // above 2 or so.
-    stream_sample_t *adcBuf = malloc(DMA_BUF_SAMPLES * CONFIG_MIC_OVERSAMPLE
-                                     * sizeof(stream_sample_t));
+    adcBuf = malloc(DMA_BUF_SAMPLES * CONFIG_MIC_OVERSAMPLE
+                    * sizeof(stream_sample_t));
     if (adcBuf == NULL)
         goto exit;
 
@@ -198,7 +213,6 @@ static void *encodeFunc(void *arg)
 
     dsp_resetState(dcBlock);
     dsp_resetState(decimator);
-    codec2 = codec2_create(CODEC2_MODE_3200);
 
     while (reqStop == false) {
         // Invalid audio path, quit
@@ -253,9 +267,10 @@ static void *encodeFunc(void *arg)
     }
 
     audioStream_terminate(iStream);
-    codec2_destroy(codec2);
 
 exit:
+    if (codec2 != NULL)
+        codec2_destroy(codec2);
     free(adcBuf);
 
     // In case thread terminates due to invalid path or stream error, detach it
@@ -263,7 +278,10 @@ exit:
     if (reqStop == false)
         pthread_detach(pthread_self());
 
+    pthread_mutex_lock(&data_mutex);
     running = false;
+    pthread_cond_broadcast(&wakeup_cond);
+    pthread_mutex_unlock(&data_mutex);
     return NULL;
 }
 
@@ -272,19 +290,18 @@ static void *decodeFunc(void *arg)
     streamId oStream;
     pathId oPath = *((pathId *)arg);
     int16_t audioBuf[DMA_BUF_SAMPLES];
-    struct CODEC2 *codec2;
+    struct CODEC2 *codec2 = NULL;
+
+    codec2 = codec2_create(CODEC2_MODE_3200);
+    if (codec2 == NULL)
+        goto exit;
 
     // Open output stream
     memset(audioBuf, 0x00, DMA_BUF_SAMPLES * sizeof(stream_sample_t));
     oStream = audioStream_start(oPath, audioBuf, DMA_BUF_SAMPLES, 8000,
                                 STREAM_OUTPUT | BUF_CIRC_DOUBLE);
-    if (oStream < 0) {
-        pthread_detach(pthread_self());
-        running = false;
-        return NULL;
-    }
-
-    codec2 = codec2_create(CODEC2_MODE_3200);
+    if (oStream < 0)
+        goto exit;
 
     // Ensure that thread start is correctly synchronized with the output
     // stream to avoid having the decode function writing in a memory area
@@ -345,14 +362,20 @@ static void *decodeFunc(void *arg)
 
     // Stop stream and wait until its effective termination
     audioStream_stop(oStream);
-    codec2_destroy(codec2);
+
+exit:
+    if (codec2 != NULL)
+        codec2_destroy(codec2);
 
     // In case thread terminates due to invalid path or stream error, detach it
     // to ensure that its memory gets freed by the OS.
     if (reqStop == false)
         pthread_detach(pthread_self());
 
+    pthread_mutex_lock(&data_mutex);
     running = false;
+    pthread_cond_broadcast(&wakeup_cond);
+    pthread_mutex_unlock(&data_mutex);
     return NULL;
 }
 

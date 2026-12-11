@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core/beeps.h"
+#include "hwconfig.h"
 #include <errno.h>
 
 static const uint32_t VOICE_PROMPTS_DATA_MAGIC = 0x5056;   //'VP'
@@ -75,11 +76,17 @@ static vpSequence_t vpCurrentSequence = {
     .c2DataLength = 0,
 };
 
-static uint32_t tableOfContents[VOICE_PROMPTS_TOC_SIZE];
+#ifdef CONFIG_VP_SECTION
+#define VP_MEMORY __attribute__((section(CONFIG_VP_SECTION)))
+#else
+#define VP_MEMORY
+#endif
+
+static uint32_t tableOfContents[VOICE_PROMPTS_TOC_SIZE] VP_MEMORY;
 static bool vpDataLoaded = false;
 static bool voicePromptActive = false;
 
-static beepData_t beepSeriesBuffer[BEEP_SEQ_BUF_SIZE];
+static beepData_t beepSeriesBuffer[BEEP_SEQ_BUF_SIZE] VP_MEMORY;
 static uint16_t currentBeepDuration = 0;
 static uint8_t beepSeriesIndex = 0;
 static bool delayBeepUntilTick = false;
@@ -155,7 +162,7 @@ static void fetchCodec2Data(uint8_t *data, const size_t offset)
     uint8_t *dataPtr = vpData + sizeof(vpHeader_t) + sizeof(tableOfContents)
                      + CODEC2_HEADER_SIZE;
 
-    if ((dataPtr + 8) >= &_vpdata_end) {
+    if ((dataPtr + offset + 8) > &_vpdata_end) {
         memset(data, 0x00, 8);
         return;
     }
@@ -314,15 +321,24 @@ static bool beep_tick()
 
 void vp_init()
 {
+    memset(tableOfContents, 0, sizeof(tableOfContents));
+    memset(beepSeriesBuffer, 0, sizeof(beepSeriesBuffer));
+
 #ifdef VP_USE_FILESYSTEM
     if (vpFile == NULL)
         vpFile = fopen("voiceprompts.vpc", "r");
 
-    if (vpFile == NULL)
+    if (vpFile == NULL) {
+        if (state.settings.vpLevel > vpBeep)
+            state.settings.vpLevel = vpBeep;
         return;
+    }
 #else
-    if (&_vpdata_start == &_vpdata_end)
+    if (&_vpdata_start == &_vpdata_end) {
+        if (state.settings.vpLevel > vpBeep)
+            state.settings.vpLevel = vpBeep;
         return;
+    }
 #endif
 
     // Read header
@@ -384,7 +400,7 @@ void vp_flush()
 
 void vp_queuePrompt(const uint16_t prompt)
 {
-    if (state.settings.vpLevel < vpLow)
+    if (!vpDataLoaded || (state.settings.vpLevel < vpLow))
         return;
 
     if (voicePromptActive)
@@ -398,7 +414,7 @@ void vp_queuePrompt(const uint16_t prompt)
 
 void vp_queueString(const char *string, enum vpFlags flags)
 {
-    if (state.settings.vpLevel < vpLow)
+    if (!vpDataLoaded || (state.settings.vpLevel < vpLow))
         return;
 
     if (voicePromptActive)
@@ -454,7 +470,7 @@ void vp_queueString(const char *string, enum vpFlags flags)
 
 void vp_queueInteger(const int value)
 {
-    if (state.settings.vpLevel < vpLow)
+    if (!vpDataLoaded || (state.settings.vpLevel < vpLow))
         return;
 
     char buf[12] = { 0 }; // min: -2147483648, max: 2147483647
@@ -474,7 +490,7 @@ void vp_queueStringTableEntry(const char *const *stringTableStringPtr)
      * NUM_VOICE_PROMPTS + (stringTableStringPtr - currentLanguage->languageName)
      */
 
-    if (state.settings.vpLevel < vpLow)
+    if (!vpDataLoaded || (state.settings.vpLevel < vpLow))
         return;
 
     if (stringTableStringPtr == NULL)
@@ -488,6 +504,9 @@ void vp_queueStringTableEntry(const char *const *stringTableStringPtr)
 
 void vp_play()
 {
+    if (!vpDataLoaded)
+        return;
+
     if (state.settings.vpLevel < vpLow)
         return;
 
@@ -522,19 +541,36 @@ void vp_tick()
     // management.
     if ((vpStartTime > 0) && ((getTick() - vpStartTime) > 50)) {
         vpStartTime = 0;
+        if (!vpDataLoaded)
+            return;
         voicePromptActive = true;
         enableSpkOutput();
-        codec_startDecode(vpAudioPath);
+        if (!codec_startDecode(vpAudioPath)) {
+            vp_stop();
+            return;
+        }
     }
 
     if (voicePromptActive == false)
         return;
+
+    if (!vpDataLoaded) {
+        vp_stop();
+        return;
+    }
 
     while (vpCurrentSequence.pos < vpCurrentSequence.length) {
         // get the codec2 data for the current prompt if needed.
         if (vpCurrentSequence.c2DataLength == 0) {
             // obtain the data for the prompt.
             int promptNumber = vpCurrentSequence.buffer[vpCurrentSequence.pos];
+
+            if (promptNumber < 0 || promptNumber >= VOICE_PROMPTS_TOC_SIZE - 1
+                || tableOfContents[promptNumber + 1]
+                       <= tableOfContents[promptNumber]) {
+                vpCurrentSequence.pos++;
+                continue;
+            }
 
             vpCurrentSequence.c2DataIndex = 0;
             vpCurrentSequence.c2DataStart = tableOfContents[promptNumber];
@@ -554,7 +590,12 @@ void vp_tick()
             if (audioPath_getStatus(vpAudioPath) != PATH_OPEN)
                 return;
 
-            if (codec_pushFrame(c2Frame, false) < 0)
+            int pushRet = codec_pushFrame(c2Frame, false);
+            if (pushRet == -EPERM) {
+                vp_stop();
+                return;
+            }
+            if (pushRet < 0)
                 return;
 
             vpCurrentSequence.c2DataIndex += 8;
@@ -574,6 +615,11 @@ void vp_tick()
         codec_stop(vpAudioPath);
         disableSpkOutput();
     }
+}
+
+bool vp_isLoaded()
+{
+    return vpDataLoaded;
 }
 
 bool vp_isPlaying()

@@ -296,6 +296,13 @@ void vp_play();
 void vp_tick();
 
 /**
+ * Check if valid voice prompt data is loaded.
+ *
+ * @return true if voice prompt data is loaded and playable.
+ */
+bool vp_isLoaded();
+
+/**
  * Check if a voice prompt is being played.
  *
  * @return true if a voice prompt is being played.

@@ -303,8 +303,16 @@ static bool validBeaconCallsign(const char *s)
     size_t len = strlen(s);
     while (len > 0 && s[len - 1] == ' ')
         len--;
-    if (len == 0 || s[0] == ' ')
+    if (len == 0 || len > 6 || s[0] == ' ')
         return false;
+
+    for (size_t i = 0; i < len; i++) {
+        char c = s[i];
+        bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+               || (c >= '0' && c <= '9');
+        if (!ok)
+            return false;
+    }
 
     static const char def[] = "N0CALL";
     if (len == 6) {

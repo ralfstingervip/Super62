@@ -29,7 +29,7 @@ static uint32_t strOffset;
 static uint16_t nChannels, nFilters, nIds, nLas, nRanges;
 static uint32_t channelsAt, filtersAt, idsAt, lasAt, rangesAt;
 static const uint8_t *dmrImg; /* The DMR contacts extension, NULL if none */
-static uint16_t nDmr, nDmrKeys;
+static uint16_t nDmr, nDmrContacts, nDmrKeys;
 static const uint8_t *p25Img; /* The P25X extension, NULL if none */
 static uint16_t nP25Tg, nP25Rid, nP25Sites;
 static uint32_t p25TgsAt, p25RidsAt, p25SitesAt, p25CcsAt, p25StrAt;
@@ -104,7 +104,7 @@ static bool formatOk(const char *f)
 static uint32_t openDmr(const uint8_t *ext, size_t room)
 {
     dmrImg = NULL;
-    nDmr = nDmrKeys = 0;
+    nDmr = nDmrContacts = nDmrKeys = 0;
     if (room < DMR_HEADER_SIZE || memcmp(ext, "DMRC", 4) != 0
         || rd16(ext + 4) != DMR_VERSION)
         return 0;
@@ -119,13 +119,18 @@ static uint32_t openDmr(const uint8_t *ext, size_t room)
     if (chlist_crc32(ext + DMR_HEADER_SIZE, size - DMR_HEADER_SIZE)
         != rd32(ext + 12))
         return 0;
+    uint16_t contacts = 0;
     for (unsigned i = 0; i < n; i++) {
-        if (!strOk(strAt, size, rd32(ext + DMR_HEADER_SIZE + i * DMR_SIZE + 4)))
+        const uint8_t *r = ext + DMR_HEADER_SIZE + i * DMR_SIZE;
+        if (!strOk(strAt, size, rd32(r + 4)))
             return 0;
+        if ((rd32(r) & 0xff000000u) == 0)
+            contacts++;
     }
 
     dmrImg = ext;
     nDmr = n;
+    nDmrContacts = contacts;
     nDmrKeys = nk;
     return size;
 }
@@ -306,7 +311,7 @@ void chlist_close(void)
     img = NULL;
     nChannels = nFilters = nIds = nLas = nRanges = 0;
     dmrImg = NULL;
-    nDmr = nDmrKeys = 0;
+    nDmr = nDmrContacts = nDmrKeys = 0;
     p25Img = NULL;
     nP25Tg = nP25Rid = nP25Sites = 0;
     p25TgsAt = p25RidsAt = p25SitesAt = p25CcsAt = p25StrAt = 0;
@@ -418,7 +423,7 @@ bool chlist_range(size_t i, struct chlistRange *out)
 
 size_t chlist_dmrCount(void)
 {
-    return nDmr;
+    return nDmrContacts;
 }
 
 bool chlist_dmrContact(size_t i, uint32_t *id, const char **name)
@@ -441,6 +446,8 @@ bool chlist_dmrContact(size_t i, uint32_t *id, const char **name)
 
 bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
 {
+    if (dmrImg == NULL)
+        return false;
     const uint8_t *keys = dmrImg + DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE;
     for (unsigned i = 0; i < nDmrKeys; i++) {
         const uint8_t *r = keys + i * DMR_KEY_SIZE;

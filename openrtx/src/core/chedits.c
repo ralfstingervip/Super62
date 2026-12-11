@@ -60,6 +60,7 @@ static bool dirty;          /* The edits changed since stored */
 static long long changedAt; /* Last change, ms */
 #ifdef CONFIG_MEMCH
 static bool savedPending;   /* A saved channel to write again */
+static long long savedAt;   /* Last change of saved channel, ms */
 static uint16_t savedSlot;
 static channel_t savedChannel;
 #endif
@@ -82,8 +83,11 @@ static bool differs(const channel_t *a, const channel_t *b)
         || a->mode == OPMODE_YSF || b->mode == OPMODE_YSF
         || a->mode == OPMODE_DSTAR || b->mode == OPMODE_DSTAR)
         return false;
-    return a->bandwidth != b->bandwidth || a->power != b->power
-        || a->fm.rxToneEn != b->fm.rxToneEn || a->fm.rxTone != b->fm.rxTone
+    if (a->bandwidth != b->bandwidth || a->power != b->power)
+        return true;
+    if (a->mode != OPMODE_FM || b->mode != OPMODE_FM)
+        return false;
+    return a->fm.rxToneEn != b->fm.rxToneEn || a->fm.rxTone != b->fm.rxTone
         || a->fm.txToneEn != b->fm.txToneEn || a->fm.txTone != b->fm.txTone
         || a->rxDcs != b->rxDcs || a->txDcs != b->txDcs
         || a->rxDcsInv != b->rxDcsInv || a->txDcsInv != b->txDcsInv;
@@ -112,14 +116,16 @@ void chedits_apply(uint16_t index, channel_t *ch)
     if (e != NULL) {
         ch->bandwidth = e->bandwidth;
         ch->power = e->power;
-        ch->fm.rxToneEn = (e->flags & F_RX_TONE) ? 1 : 0;
-        ch->fm.rxTone = e->rxTone;
-        ch->fm.txToneEn = (e->flags & F_TX_TONE) ? 1 : 0;
-        ch->fm.txTone = e->txTone;
-        ch->rxDcs = (e->flags & F_RX_DCS) ? 1 : 0;
-        ch->txDcs = (e->flags & F_TX_DCS) ? 1 : 0;
-        ch->rxDcsInv = (e->flags & F_RX_DCS_INV) ? 1 : 0;
-        ch->txDcsInv = (e->flags & F_TX_DCS_INV) ? 1 : 0;
+        if (ch->mode == OPMODE_FM) {
+            ch->fm.rxToneEn = (e->flags & F_RX_TONE) ? 1 : 0;
+            ch->fm.rxTone = e->rxTone;
+            ch->fm.txToneEn = (e->flags & F_TX_TONE) ? 1 : 0;
+            ch->fm.txTone = e->txTone;
+            ch->rxDcs = (e->flags & F_RX_DCS) ? 1 : 0;
+            ch->txDcs = (e->flags & F_TX_DCS) ? 1 : 0;
+            ch->rxDcsInv = (e->flags & F_RX_DCS_INV) ? 1 : 0;
+            ch->txDcsInv = (e->flags & F_TX_DCS_INV) ? 1 : 0;
+        }
     }
     pthread_mutex_unlock(&mutex);
 }
@@ -160,12 +166,19 @@ void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
     e->rxHz = base->rx_frequency;
     e->power = ch->power;
     e->bandwidth = ch->bandwidth;
-    e->rxTone = ch->fm.rxTone;
-    e->txTone = ch->fm.txTone;
-    e->flags = F_USED | (ch->fm.rxToneEn ? F_RX_TONE : 0)
-             | (ch->fm.txToneEn ? F_TX_TONE : 0) | (ch->rxDcs ? F_RX_DCS : 0)
-             | (ch->txDcs ? F_TX_DCS : 0) | (ch->rxDcsInv ? F_RX_DCS_INV : 0)
-             | (ch->txDcsInv ? F_TX_DCS_INV : 0);
+    if (ch->mode == OPMODE_FM) {
+        e->rxTone = ch->fm.rxTone;
+        e->txTone = ch->fm.txTone;
+        e->flags = F_USED | (ch->fm.rxToneEn ? F_RX_TONE : 0)
+                 | (ch->fm.txToneEn ? F_TX_TONE : 0)
+                 | (ch->rxDcs ? F_RX_DCS : 0) | (ch->txDcs ? F_TX_DCS : 0)
+                 | (ch->rxDcsInv ? F_RX_DCS_INV : 0)
+                 | (ch->txDcsInv ? F_TX_DCS_INV : 0);
+    } else {
+        e->rxTone = 0;
+        e->txTone = 0;
+        e->flags = F_USED;
+    }
     dirty = true;
     changedAt = getTick();
     pthread_mutex_unlock(&mutex);
@@ -174,31 +187,63 @@ void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
 void chedits_noteSaved(uint16_t slot, const channel_t *ch)
 {
 #ifdef CONFIG_MEMCH
+    bool flushOld = false;
+    uint16_t oldSlot = 0;
+    channel_t oldCh;
+
     pthread_mutex_lock(&mutex);
+    if (savedPending && savedSlot != slot) {
+        flushOld = true;
+        oldSlot = savedSlot;
+        oldCh = savedChannel;
+    }
     savedPending = true;
     savedSlot = slot;
     savedChannel = *ch;
-    changedAt = getTick();
+    savedAt = getTick();
     pthread_mutex_unlock(&mutex);
+
+    if (flushOld)
+        memch_save(oldSlot, &oldCh);
 #else
     (void)slot;
     (void)ch;
 #endif
 }
 
+void chedits_cancelSaved(uint16_t slot)
+{
+#ifdef CONFIG_MEMCH
+    pthread_mutex_lock(&mutex);
+    if (savedPending && savedSlot == slot)
+        savedPending = false;
+    pthread_mutex_unlock(&mutex);
+#else
+    (void)slot;
+#endif
+}
+
 void chedits_task(void)
 {
+    struct cheditsStore snap;
+    long long snapAt = 0;
+
     pthread_mutex_lock(&mutex);
-    bool due = (getTick() - changedAt) >= SAVE_DELAY_MS;
-    bool write = due && dirty;
-    uint16_t count = 0;
-    for (int i = 0; i < CHEDITS_MAX; i++)
-        if (record.edits[i].flags & F_USED)
-            count++;
-    record.count = count;
+    long long now = getTick();
+    bool write = dirty && ((now - changedAt) >= SAVE_DELAY_MS);
+    if (write) {
+        uint16_t count = 0;
+        for (int i = 0; i < CHEDITS_MAX; i++)
+            if (record.edits[i].flags & F_USED)
+                count++;
+        record.count = count;
+        snap = record;
+        snapAt = changedAt;
+    }
 #ifdef CONFIG_MEMCH
-    bool writeSaved = due && savedPending;
+    bool writeSaved = savedPending && ((now - savedAt) >= SAVE_DELAY_MS);
     uint16_t slot = savedSlot;
+    long long snapSavedAt = savedAt;
     channel_t saved = savedChannel;
     if (writeSaved)
         savedPending = false;
@@ -206,21 +251,28 @@ void chedits_task(void)
     pthread_mutex_unlock(&mutex);
 
     if (write) {
-        if (nvm_write(STORE_INDEX, 0, RECORD_ID, &record, sizeof(record))
-            == 0) {
+        if (nvm_write(STORE_INDEX, 0, RECORD_ID, &snap, sizeof(snap)) == 0) {
             pthread_mutex_lock(&mutex);
-            dirty = false;
+            if (changedAt == snapAt)
+                dirty = false;
             pthread_mutex_unlock(&mutex);
         } else {
             /* Not again at once: the flash is not to be hammered */
             pthread_mutex_lock(&mutex);
-            changedAt = getTick() + SAVE_RETRY_MS - SAVE_DELAY_MS;
+            if (changedAt == snapAt)
+                changedAt = getTick() + SAVE_RETRY_MS - SAVE_DELAY_MS;
             pthread_mutex_unlock(&mutex);
         }
     }
 #ifdef CONFIG_MEMCH
-    if (writeSaved)
-        memch_save(slot, &saved);
+    if (writeSaved && memch_save(slot, &saved) < 0) {
+        pthread_mutex_lock(&mutex);
+        if (!savedPending && savedSlot == slot && savedAt == snapSavedAt) {
+            savedPending = true;
+            savedAt = getTick() + SAVE_RETRY_MS - SAVE_DELAY_MS;
+        }
+        pthread_mutex_unlock(&mutex);
+    }
 #endif
 }
 
@@ -247,6 +299,11 @@ void chedits_noteSaved(uint16_t slot, const channel_t *ch)
 {
     (void)slot;
     (void)ch;
+}
+
+void chedits_cancelSaved(uint16_t slot)
+{
+    (void)slot;
 }
 
 void chedits_task(void)

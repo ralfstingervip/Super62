@@ -137,6 +137,9 @@ static bw_t _color2bw(color_t true_color)
 
 #if defined(PLATFORM_LINUX)
 static PIXEL_T framebuffer[FB_SIZE];
+#elif defined(CONFIG_GFX_FB_SECTION)
+static PIXEL_T __attribute__((section(CONFIG_GFX_FB_SECTION)))
+framebuffer[FB_SIZE];
 #else
 static PIXEL_T __attribute__((section(".bss.fb"))) framebuffer[FB_SIZE];
 #endif
@@ -283,7 +286,9 @@ void gfx_init()
 {
     display_init();
 
-    // Clear text buffer
+    // Clear framebuffer (may live in a NOLOAD section such as PSRAM) and text
+    // buffer
+    memset(framebuffer, 0x00, sizeof(framebuffer));
     memset(text, 0x00, 32);
 }
 

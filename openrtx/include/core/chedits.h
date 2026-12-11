@@ -63,6 +63,14 @@ void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch);
 void chedits_noteSaved(uint16_t slot, const channel_t *ch);
 
 /**
+ * Cancel any pending deferred save for a saved channel slot (e.g. before
+ * direct edit or deletion in the Channel Editor).
+ *
+ * @param slot: its slot (core/memch.h).
+ */
+void chedits_cancelSaved(uint16_t slot);
+
+/**
  * Write what changed, once it has not changed for a few seconds (the state
  * thread, regularly).
  */

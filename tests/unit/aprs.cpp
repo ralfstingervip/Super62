@@ -545,6 +545,14 @@ static void coreTests()
     CHECK(aprs_sendBeacon("", 0, 0, 0, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("N0CALL", 0, 0, 0, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("n0call", 7, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("N0CALL-1", 7, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("W1AW-7", 7, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("VK5URD/P", 7, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("ABCDEFG", 0, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(ax25_encodeUi("APU062", 0, "W1AW-7", 7, "WIDE1", 1, ">test",
+                        buf, sizeof(buf)) == 0U);
+    CHECK(ax25_encodeUi("APU062", 0, "VK5URD", 16, "WIDE1", 1, ">test",
+                        buf, sizeof(buf)) == 0U);
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 900001, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, -1800001) == APRS_TX_BAD);
 
