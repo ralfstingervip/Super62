@@ -35,6 +35,7 @@ struct tetraFocus {
     uint16_t callId;     /**< 0 if not known */
     uint8_t usageMarker; /**< 0 if not known */
     bool alarm;
+    bool playable;       /**< Clear speech call (not encrypted / data) */
     long long last;      /**< Last activity, ms */
 };
 
@@ -50,11 +51,13 @@ void tetraFocus_init(struct tetraFocus *f);
  * @param callId: call identifier, 0 if unknown.
  * @param usageMarker: traffic usage marker, 0 if unknown.
  * @param alarm: the call is an alarm.
+ * @param playable: clear speech (not encrypted and not data).
  * @param now: current time, ms.
  * @return true if this call has the focus: play and show it.
  */
 bool tetraFocus_offer(struct tetraFocus *f, uint16_t callId,
-                      uint8_t usageMarker, bool alarm, long long now);
+                      uint8_t usageMarker, bool alarm, bool playable,
+                      long long now);
 
 /**
  * A call ended: free the focus if it had it.

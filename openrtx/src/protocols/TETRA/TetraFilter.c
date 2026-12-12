@@ -13,8 +13,29 @@ void tetraFilter_init(struct tetraFilter *f)
     memset(f, 0, sizeof(*f));
 }
 
+static bool isHolding(const struct tetraFilter *f, uint32_t ssi)
+{
+    return f->filter == tetraIds_filterCount() && ssi != 0
+        && ssi == tetraIds_held();
+}
+
+static bool partyIgnored(const struct tetraFilter *f, uint32_t ssi)
+{
+    return ssi != 0 && tetraIds_isIgnored(ssi) && !isHolding(f, ssi);
+}
+
+static bool partiesIgnored(const struct tetraFilter *f, uint32_t dst,
+                           uint32_t src)
+{
+    return partyIgnored(f, dst) || partyIgnored(f, src);
+}
+
 static bool partiesPass(const struct tetraFilter *f, uint32_t dst, uint32_t src)
 {
+    if (partiesIgnored(f, dst, src))
+        return false;
+    if (f->filter == 0)
+        return true;
     return tetraIds_inFilter(dst, f->filter)
         || tetraIds_inFilter(src, f->filter);
 }
@@ -73,10 +94,18 @@ bool tetraFilter_call(struct tetraFilter *f, uint16_t callId, uint32_t dst,
     /* Keep every party seen: the talker changes in a group call */
     if (dst != 0)
         c->dst = dst;
-    if (src != 0 && !tetraIds_inFilter(c->src, f->filter))
+    if (src != 0
+        && (c->src == 0 || partyIgnored(f, src)
+            || (f->filter != 0 && !tetraIds_inFilter(c->src, f->filter))))
         c->src = src;
-    c->pass = c->pass || partiesPass(f, c->dst, c->src);
-    pass = !c->skipped && (f->filter == 0 || c->pass);
+
+    if (partiesIgnored(f, c->dst, c->src) || partyIgnored(f, dst)
+        || partyIgnored(f, src)) {
+        c->pass = false;
+    } else {
+        c->pass = c->pass || partiesPass(f, c->dst, c->src);
+    }
+    pass = !c->skipped && c->pass;
 
     if (release)
         c->used = false;
@@ -89,6 +118,11 @@ bool tetraFilter_traffic(struct tetraFilter *f, uint16_t callId,
 {
     struct tetraFilterCall *c = (callId != 0) ? find(f, callId) : NULL;
     if (c != NULL && c->skipped)
+        return false;
+
+    if (partyIgnored(f, talker))
+        return false;
+    if (c != NULL && partiesIgnored(f, c->dst, c->src))
         return false;
 
     if (f->filter == 0 || followed)
@@ -110,7 +144,8 @@ bool tetraFilter_passes(const struct tetraFilter *f, uint16_t callId)
     for (unsigned i = 0; i < TETRA_FILTER_MAX_CALLS; i++) {
         const struct tetraFilterCall *c = &f->calls[i];
         if (c->used && c->callId == callId)
-            return !c->skipped && (f->filter == 0 || c->pass);
+            return !c->skipped && c->pass
+                && !partiesIgnored(f, c->dst, c->src);
     }
 
     return f->filter == 0;

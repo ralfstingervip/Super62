@@ -131,20 +131,26 @@ static void encode_addr(uint8_t *out, const char *call, uint8_t ssid,
                        | (last ? 0x01u : 0x00u));
 }
 
-size_t ax25_encodeUi(const char *dst, uint8_t dstSsid,
-                     const char *src, uint8_t srcSsid,
-                     const char *digi, uint8_t digiSsid,
-                     const char *info,
-                     uint8_t *out, size_t outCap)
+size_t ax25_encodeUiPath(const char *dst, uint8_t dstSsid,
+                         const char *src, uint8_t srcSsid,
+                         const ax25_addr_t *digis, size_t nDigis,
+                         const char *info,
+                         uint8_t *out, size_t outCap)
 {
     if (!valid_call(dst) || !valid_call(src) || (dstSsid > 15u)
-        || (srcSsid > 15u) || (out == NULL))
+        || (srcSsid > 15u) || (out == NULL) || (nDigis > AX25_MAX_DIGIS))
         return 0;
 
-    bool hasDigi = (digi != NULL) && (digi[0] != '\0') && (digi[0] != ' ');
-    if (hasDigi && (!valid_call(digi) || (digiSsid > 15u)))
-        return 0;
-    size_t nAddr = hasDigi ? 3u : 2u;
+    if (nDigis > 0u) {
+        if (digis == NULL)
+            return 0;
+        for (size_t i = 0u; i < nDigis; i++) {
+            if (!valid_call(digis[i].call) || (digis[i].ssid > 15u))
+                return 0;
+        }
+    }
+
+    size_t nAddr = 2u + nDigis;
     size_t infoLen = (info != NULL) ? strlen(info) : 0u;
     size_t total = nAddr * 7u + 2u + infoLen;
 
@@ -152,17 +158,32 @@ size_t ax25_encodeUi(const char *dst, uint8_t dstSsid,
         return 0;
 
     encode_addr(&out[0], dst, dstSsid, true, false);
-    encode_addr(&out[7], src, srcSsid, false, !hasDigi);
-    if (hasDigi)
-        encode_addr(&out[14], digi, digiSsid, false, true);
+    encode_addr(&out[7], src, srcSsid, false, nDigis == 0u);
+    for (size_t i = 0u; i < nDigis; i++) {
+        encode_addr(&out[(2u + i) * 7u], digis[i].call, digis[i].ssid, false,
+                    (i + 1u == nDigis));
+    }
 
     size_t p = nAddr * 7u;
     out[p] = 0x03u;     /* UI frame control */
     out[p + 1] = 0xF0u; /* No layer 3 protocol */
-    if (infoLen > 0)
+    if (infoLen > 0u)
         memcpy(&out[p + 2], info, infoLen);
 
     return total;
+}
+
+size_t ax25_encodeUi(const char *dst, uint8_t dstSsid,
+                     const char *src, uint8_t srcSsid,
+                     const char *digi, uint8_t digiSsid,
+                     const char *info,
+                     uint8_t *out, size_t outCap)
+{
+    bool hasDigi = (digi != NULL) && (digi[0] != '\0') && (digi[0] != ' ');
+    ax25_addr_t d = { digi, digiSsid };
+    return ax25_encodeUiPath(dst, dstSsid, src, srcSsid,
+                             hasDigi ? &d : NULL, hasDigi ? 1u : 0u,
+                             info, out, outCap);
 }
 
 static void put(char *out, size_t size, size_t *n, char c)
@@ -363,14 +384,74 @@ void aprs_parse(const uint8_t *info, size_t len, aprs_info_t *out)
             copy_text(out->text, sizeof(out->text), &info[1], len - 1);
             return;
 
-        case ':':
-            /* :ADDRESSEE:text */
+        case ':': {
+            /* :ADDRESSEE:text[{id[}reply]] */
             if ((len < 11) || (info[10] != ':'))
                 break;
             out->type = APRS_MESSAGE;
             copy_name(out->name, &info[1], 9);
-            copy_text(out->text, sizeof(out->text), &info[11], len - 11);
+
+            const uint8_t *body = &info[11];
+            size_t bodyLen = len - 11;
+            while (bodyLen > 0u
+                   && (body[bodyLen - 1u] == '\r'
+                       || body[bodyLen - 1u] == '\n'))
+                bodyLen--;
+
+            /* Split optional {id (1..5 alnum, stop before '}' for reply-ack) */
+            const uint8_t *brace = memchr(body, '{', bodyLen);
+            if (brace != NULL) {
+                const uint8_t *p = brace + 1;
+                const uint8_t *end = body + bodyLen;
+                size_t idLen = 0u;
+                bool valid = true;
+                while ((p + idLen < end) && (p[idLen] != '}')) {
+                    uint8_t c = p[idLen];
+                    bool alnum = (c >= 'A' && c <= 'Z')
+                              || (c >= 'a' && c <= 'z')
+                              || (c >= '0' && c <= '9');
+                    if (!alnum || idLen >= 5u) {
+                        valid = false;
+                        break;
+                    }
+                    idLen++;
+                }
+                if (valid && idLen >= 1u && idLen <= 5u) {
+                    memcpy(out->msgId, p, idLen);
+                    out->msgId[idLen] = '\0';
+                    bodyLen = (size_t)(brace - body);
+                }
+            }
+
+            copy_text(out->text, sizeof(out->text), body, bodyLen);
+
+            /* Detect ack<id> / rej<id> when no {id suffix was present */
+            if (out->msgId[0] == '\0' && bodyLen >= 4u) {
+                bool isAck = (memcmp(out->text, "ack", 3u) == 0);
+                bool isRej = (memcmp(out->text, "rej", 3u) == 0);
+                if (isAck || isRej) {
+                    size_t idLen = 0u;
+                    bool valid = true;
+                    while (out->text[3u + idLen] != '\0') {
+                        char c = out->text[3u + idLen];
+                        bool alnum = (c >= 'A' && c <= 'Z')
+                                  || (c >= 'a' && c <= 'z')
+                                  || (c >= '0' && c <= '9');
+                        if (!alnum || idLen >= 5u) {
+                            valid = false;
+                            break;
+                        }
+                        idLen++;
+                    }
+                    if (valid && idLen >= 1u && idLen <= 5u) {
+                        out->isAck = isAck;
+                        out->isRej = isRej;
+                        memcpy(out->msgId, &out->text[3u], idLen + 1u);
+                    }
+                }
+            }
             return;
+        }
 
         case '`':
         case '\'':
@@ -437,14 +518,106 @@ static void mice_pos(const char *dst, const uint8_t *info, aprs_info_t *out)
     if (dst[5] >= 'P')
         out->lon = -out->lon;
     out->hasPos = true;
+
+    /* Mic-E A/B/C message status bits from dst[0..2] */
+    uint8_t abc = 0u;
+    bool custom = false;
+    for (int i = 0; i < 3; i++) {
+        char c = dst[i];
+        uint8_t bit = 0u;
+        if (c >= 'P' && c <= 'Z') {
+            bit = 1u;
+        } else if (c >= 'A' && c <= 'K') {
+            bit = 1u;
+            custom = true;
+        }
+        abc = (uint8_t)((abc << 1) | bit);
+    }
+    static const char *const stdStatus[8] = {
+        "Emergency", "Priority",  "Special",  "Committed",
+        "Returning", "In Service", "En Route", "Off Duty",
+    };
+    static const char *const custStatus[8] = {
+        "Emergency", "Custom-6", "Custom-5", "Custom-4",
+        "Custom-3",  "Custom-2", "Custom-1", "Custom-0",
+    };
+    const char *label = custom ? custStatus[abc] : stdStatus[abc];
+    strncpy(out->micEStatus, label, sizeof(out->micEStatus) - 1u);
+    out->micEStatus[sizeof(out->micEStatus) - 1u] = '\0';
+    out->emergency = (abc == 0u);
+
+    /* Mic-E speed (knots -> km/h) and course (deg) from info[4..6] */
+    int sp = (int)info[4] - 28;
+    int dc = (int)info[5] - 28;
+    int se = (int)info[6] - 28;
+    if (sp >= 0 && dc >= 0 && se >= 0) {
+        int speedKt = sp * 10 + dc / 10;
+        int course = (dc % 10) * 100 + se;
+        if (speedKt >= 800)
+            speedKt -= 800;
+        if (course >= 400)
+            course -= 400;
+        if (speedKt >= 0 && speedKt < 800 && course >= 0 && course <= 360) {
+            out->speedKmh = (uint16_t)((speedKt * 1852 + 500) / 1000);
+            out->courseDeg = (uint16_t)course;
+            out->hasSpeedCourse = true;
+        }
+    }
+}
+
+void aprs_parseFrameEx(const ax25_frame_t *f, aprs_info_t *out,
+                       char innerSrc[10])
+{
+    if (innerSrc != NULL)
+        innerSrc[0] = '\0';
+
+    if ((f->infoLen > 0u) && (f->info[0] == '}')) {
+        /* Single-level third-party packet: }SRC>DST[,PATH]:INFO */
+        const uint8_t *p = f->info + 1;
+        size_t rem = (size_t)f->infoLen - 1u;
+        const uint8_t *gt = memchr(p, '>', rem);
+        if (gt != NULL) {
+            size_t srcLen = (size_t)(gt - p);
+            const uint8_t *afterGt = gt + 1;
+            size_t remAfterGt = (size_t)((p + rem) - afterGt);
+            const uint8_t *colon = memchr(afterGt, ':', remAfterGt);
+            if ((srcLen >= 1u) && (srcLen <= 9u) && (colon != NULL)) {
+                const uint8_t *comma =
+                    memchr(afterGt, ',', (size_t)(colon - afterGt));
+                const uint8_t *dstEnd = (comma != NULL) ? comma : colon;
+                size_t dstLen = (size_t)(dstEnd - afterGt);
+                const uint8_t *innerInfo = colon + 1;
+                size_t innerLen = (size_t)((p + rem) - innerInfo);
+                if ((dstLen >= 1u) && (dstLen <= 9u) && (innerLen > 0u)
+                    && (innerInfo[0] != '}')) {
+                    char dstBuf[10];
+                    memcpy(dstBuf, afterGt, dstLen);
+                    dstBuf[dstLen] = '\0';
+
+                    aprs_parse(innerInfo, innerLen, out);
+                    if ((out->type == APRS_MICE) && (dstLen >= 6u)
+                        && (dstBuf[6] == '\0' || dstBuf[6] == '-'))
+                        mice_pos(dstBuf, innerInfo, out);
+                    out->viaIgate = true;
+                    if (innerSrc != NULL) {
+                        memcpy(innerSrc, p, srcLen);
+                        innerSrc[srcLen] = '\0';
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    aprs_parse(f->info, f->infoLen, out);
+
+    /* dst is "CCCCCC" or "CCCCCC-N": six characters needed */
+    if ((out->type == APRS_MICE) && (strlen(f->dst) >= 6u)
+        && (f->dst[6] == '\0' || f->dst[6] == '-'))
+        mice_pos(f->dst, f->info, out);
 }
 
 void aprs_parseFrame(const ax25_frame_t *f, aprs_info_t *out)
 {
-    aprs_parse(f->info, f->infoLen, out);
-
-    /* dst is "CCCCCC" or "CCCCCC-N": six characters needed */
-    if ((out->type == APRS_MICE) && (strlen(f->dst) >= 6)
-        && (f->dst[6] == '\0' || f->dst[6] == '-'))
-        mice_pos(f->dst, f->info, out);
+    aprs_parseFrameEx(f, out, NULL);
 }

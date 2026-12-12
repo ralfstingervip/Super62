@@ -10,10 +10,10 @@
 
 #include <pthread.h>
 #include <stdbool.h>
-#include <stdlib.h>
 #include <string.h>
 #include <openacelp.h>
 #include <tetra/tetra.h>
+#include "hwconfig.h"
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "interfaces/delays.h"
@@ -22,6 +22,14 @@
 #include "core/replay.h"
 #include "protocols/TETRA/TetraCallRec.h"
 #include "protocols/TETRA/TetraIds.h"
+#ifdef CONFIG_TETRA_LOG
+#include "protocols/TETRA/TetraLog.h"
+#define TLOG(...) tetraLog_printf(getTick(), __VA_ARGS__)
+#else
+#define TLOG(...) \
+    do {          \
+    } while (0)
+#endif
 #include "protocols/TETRA/TetraStatus.h"
 
 #define QUEUE_FRAMES 16     /* 480 ms */
@@ -61,7 +69,16 @@ static stream_sample_t pcm[2 * OA_FRAME_SAMPLES];
 
 static pthread_t thread;
 static pthread_attr_t attr;
+#ifdef __ZEPHYR__
+#ifdef CONFIG_TETRA_SECTION
+static uint8_t speechStack[THREAD_STACK]
+    __attribute__((section(CONFIG_TETRA_SECTION), aligned(8)));
+#else
+static uint8_t speechStack[THREAD_STACK] __attribute__((aligned(8)));
+#endif
+#endif
 static volatile bool running;
+static volatile bool failed;
 static volatile bool stopRequest;
 static volatile uint8_t alertFrames; /* Alert frames left to play */
 static volatile bool playing;        /* Speech on the speaker */
@@ -250,21 +267,19 @@ void tetraSpeech_start(void)
     pthread_mutex_unlock(&queueMutex);
     followTn = 0;
     stopRequest = false;
+    failed = false;
 
     pthread_attr_init(&attr);
 #ifdef __ZEPHYR__
-    void *stack = malloc(THREAD_STACK);
-    if (stack == NULL)
-        return;
-    pthread_attr_setstack(&attr, stack, THREAD_STACK);
+    pthread_attr_setstack(&attr, speechStack, THREAD_STACK);
 #else
     pthread_attr_setstacksize(&attr, THREAD_STACK);
 #endif
     running = pthread_create(&thread, &attr, playback, NULL) == 0;
-#ifdef __ZEPHYR__
-    if (!running)
-        free(stack);
-#endif
+    if (!running) {
+        failed = true;
+        TLOG("tetra speech: thread alloc failed");
+    }
 }
 
 void tetraSpeech_stop(void)
@@ -275,12 +290,6 @@ void tetraSpeech_stop(void)
     stopRequest = true;
     pthread_join(thread, NULL);
     running = false;
-#ifdef __ZEPHYR__
-    void *stack;
-    size_t size;
-    pthread_attr_getstack(&attr, &stack, &size);
-    free(stack);
-#endif
 }
 
 void tetraSpeech_traffic(const struct tetra_traffic *t)
@@ -361,6 +370,11 @@ bool tetraSpeech_playing(void)
     return playing;
 }
 
+bool tetraSpeech_failed(void)
+{
+    return failed;
+}
+
 void tetraSpeech_playStats(uint32_t *played, uint32_t *busy, uint32_t *noStream,
                            uint32_t *noBuffer, uint32_t *bursts,
                            uint32_t *streams)
@@ -383,6 +397,11 @@ void tetraSpeech_stats(uint32_t *frames, uint32_t *bad, uint32_t *otherTs)
 #else  /* CONFIG_TETRA_SPEECH */
 
 bool tetraSpeech_playing(void)
+{
+    return false;
+}
+
+bool tetraSpeech_failed(void)
 {
     return false;
 }

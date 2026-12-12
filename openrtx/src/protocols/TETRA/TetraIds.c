@@ -4,8 +4,20 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
+#include <pthread.h>
 #include <stdio.h>
+#include <string.h>
+#if defined(__has_include)
+#if __has_include("hwconfig.h")
+#include "hwconfig.h"
+#endif
+#endif
 #include "protocols/TETRA/TetraIds.h"
+#if defined(CONFIG_NVM_SAVE_ON_CHANGE) || defined(TARGET_C62)
+#define TETRA_UTG_NVM
+#include "core/nvmem_access.h"
+#include "interfaces/delays.h"
+#endif
 
 /*
  * The list comes from the header TETRA_ID_LIST, built in, or with
@@ -253,6 +265,105 @@ static volatile uint8_t beforeHold;
 static volatile uint32_t heldSsi;
 static volatile uint8_t selection;
 
+/*
+ * User talkgroup Ignore/Save overrides (32 entries, persisted in eeep
+ * store 1 record 0x0004 on targets with CONFIG_NVM_SAVE_ON_CHANGE).
+ */
+#define UTG_STORE_INDEX   1
+#define UTG_RECORD_ID     0x0004
+#define UTG_RECORD_MAGIC  0x7e01
+#define UTG_SAVE_DELAY_MS 5000
+#define UTG_SAVE_RETRY_MS 60000
+
+struct tetraUtgEntry {
+    uint32_t ssi   : 24;
+    uint32_t flags : 8;
+} __attribute__((packed));
+
+struct tetraUtgStore {
+    uint16_t magic;
+    uint16_t count;
+    struct tetraUtgEntry entries[TETRA_UTG_MAX];
+} __attribute__((packed));
+
+_Static_assert(sizeof(struct tetraUtgEntry) == 4,
+               "tetraUtgEntry must be 4 bytes");
+_Static_assert(sizeof(struct tetraUtgStore) == 4 + TETRA_UTG_MAX * 4,
+               "tetraUtgStore must be 132 bytes");
+_Static_assert(sizeof(struct tetraUtgStore) <= 254,
+               "tetraUtgStore exceeds eeep 254-byte record limit");
+
+static pthread_mutex_t utgMutex = PTHREAD_MUTEX_INITIALIZER;
+static struct tetraUtgStore utgRecord;
+#ifdef TETRA_UTG_NVM
+static bool utgDirty;
+static long long utgChangedAt;
+#endif
+
+static struct tetraUtgEntry *findUtgLocked(uint32_t ssi)
+{
+    if (ssi == 0 || ssi > 0xFFFFFFu)
+        return NULL;
+    for (size_t i = 0; i < TETRA_UTG_MAX; i++) {
+        if (utgRecord.entries[i].flags != 0
+            && utgRecord.entries[i].ssi == ssi)
+            return &utgRecord.entries[i];
+    }
+    return NULL;
+}
+
+static uint8_t utgFlagsOf(uint32_t ssi)
+{
+    if (ssi == 0 || ssi > 0xFFFFFFu)
+        return 0;
+    pthread_mutex_lock(&utgMutex);
+    const struct tetraUtgEntry *e = findUtgLocked(ssi);
+    uint8_t flags = (e != NULL) ? (uint8_t)e->flags : 0u;
+    pthread_mutex_unlock(&utgMutex);
+    return flags;
+}
+
+static bool toggleUtgFlag(uint32_t ssi, uint8_t flag, bool bumpSelection)
+{
+    if (ssi == 0 || ssi > 0xFFFFFFu)
+        return false;
+
+    bool changed = false;
+    bool nowSet = false;
+
+    pthread_mutex_lock(&utgMutex);
+    struct tetraUtgEntry *e = findUtgLocked(ssi);
+    if (e != NULL) {
+        uint8_t nf = (uint8_t)(e->flags ^ flag);
+        e->flags = nf;
+        if (nf == 0u)
+            e->ssi = 0u;
+        nowSet = (nf & flag) != 0u;
+        changed = true;
+    } else {
+        for (size_t i = 0; i < TETRA_UTG_MAX; i++) {
+            if (utgRecord.entries[i].flags == 0u) {
+                utgRecord.entries[i].ssi = ssi;
+                utgRecord.entries[i].flags = flag;
+                nowSet = true;
+                changed = true;
+                break;
+            }
+        }
+    }
+#ifdef TETRA_UTG_NVM
+    if (changed) {
+        utgDirty = true;
+        utgChangedAt = getTick();
+    }
+#endif
+    pthread_mutex_unlock(&utgMutex);
+
+    if (changed && bumpSelection)
+        selection++;
+    return nowSet;
+}
+
 /** The entry of an identity: false if it has none */
 static bool find(uint32_t ssi, struct tetraId *out)
 {
@@ -334,10 +445,12 @@ const char *tetraIds_filterName(size_t filter)
 
 bool tetraIds_inFilter(uint32_t ssi, size_t filter)
 {
-    if (filter == 0)
-        return true;
     if (filter == HOLD)
         return ssi != 0 && ssi == heldSsi;
+    if (ssi != 0 && tetraIds_isIgnored(ssi))
+        return false;
+    if (filter == 0)
+        return true;
     if (filter > numFilters())
         return false;
 
@@ -346,6 +459,8 @@ bool tetraIds_inFilter(uint32_t ssi, size_t filter)
 
 bool tetraIds_isSaved(uint32_t ssi)
 {
+    if ((utgFlagsOf(ssi) & TETRA_UTG_SAVE) != 0u)
+        return true;
     return (filtersOf(ssi) & TF_SAVE) != 0;
 }
 
@@ -433,4 +548,111 @@ size_t tetraIds_selectedFilter(void)
 uint8_t tetraIds_selection(void)
 {
     return selection;
+}
+
+void tetraIds_userInit(void)
+{
+    pthread_mutex_lock(&utgMutex);
+    memset(&utgRecord, 0, sizeof(utgRecord));
+#ifdef TETRA_UTG_NVM
+    if (nvm_read(UTG_STORE_INDEX, 0, UTG_RECORD_ID, &utgRecord,
+                 sizeof(utgRecord)) < 0
+        || utgRecord.magic != UTG_RECORD_MAGIC)
+        memset(&utgRecord, 0, sizeof(utgRecord));
+    utgDirty = false;
+#endif
+    utgRecord.magic = UTG_RECORD_MAGIC;
+    pthread_mutex_unlock(&utgMutex);
+}
+
+void tetraIds_userTask(void)
+{
+#ifdef TETRA_UTG_NVM
+    struct tetraUtgStore snap;
+    long long snapAt = 0;
+
+    pthread_mutex_lock(&utgMutex);
+    long long now = getTick();
+    bool write = utgDirty && ((now - utgChangedAt) >= UTG_SAVE_DELAY_MS);
+    if (write) {
+        uint16_t count = 0;
+        for (size_t i = 0; i < TETRA_UTG_MAX; i++) {
+            if (utgRecord.entries[i].flags != 0u)
+                count++;
+        }
+        utgRecord.magic = UTG_RECORD_MAGIC;
+        utgRecord.count = count;
+        snap = utgRecord;
+        snapAt = utgChangedAt;
+    }
+    pthread_mutex_unlock(&utgMutex);
+
+    if (write) {
+        if (nvm_write(UTG_STORE_INDEX, 0, UTG_RECORD_ID, &snap,
+                      sizeof(snap)) == 0) {
+            pthread_mutex_lock(&utgMutex);
+            if (utgChangedAt == snapAt)
+                utgDirty = false;
+            pthread_mutex_unlock(&utgMutex);
+        } else {
+            pthread_mutex_lock(&utgMutex);
+            if (utgChangedAt == snapAt)
+                utgChangedAt = getTick() + UTG_SAVE_RETRY_MS
+                             - UTG_SAVE_DELAY_MS;
+            pthread_mutex_unlock(&utgMutex);
+        }
+    }
+#endif
+}
+
+bool tetraIds_isIgnored(uint32_t ssi)
+{
+    return (utgFlagsOf(ssi) & TETRA_UTG_IGNORE) != 0u;
+}
+
+bool tetraIds_toggleIgnore(uint32_t ssi)
+{
+    return toggleUtgFlag(ssi, TETRA_UTG_IGNORE, true);
+}
+
+bool tetraIds_toggleSave(uint32_t ssi)
+{
+    return toggleUtgFlag(ssi, TETRA_UTG_SAVE, false);
+}
+
+size_t tetraIds_ignoredCount(void)
+{
+    size_t count = 0;
+    pthread_mutex_lock(&utgMutex);
+    for (size_t i = 0; i < TETRA_UTG_MAX; i++) {
+        if ((utgRecord.entries[i].flags & TETRA_UTG_IGNORE) != 0u)
+            count++;
+    }
+    pthread_mutex_unlock(&utgMutex);
+    return count;
+}
+
+void tetraIds_clearIgnored(void)
+{
+    bool changed = false;
+
+    pthread_mutex_lock(&utgMutex);
+    for (size_t i = 0; i < TETRA_UTG_MAX; i++) {
+        if ((utgRecord.entries[i].flags & TETRA_UTG_IGNORE) != 0u) {
+            utgRecord.entries[i].flags &= (uint8_t)~TETRA_UTG_IGNORE;
+            if (utgRecord.entries[i].flags == 0u)
+                utgRecord.entries[i].ssi = 0u;
+            changed = true;
+        }
+    }
+#ifdef TETRA_UTG_NVM
+    if (changed) {
+        utgDirty = true;
+        utgChangedAt = getTick();
+    }
+#endif
+    pthread_mutex_unlock(&utgMutex);
+
+    if (changed)
+        selection++;
 }

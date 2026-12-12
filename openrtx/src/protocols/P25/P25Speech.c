@@ -19,6 +19,7 @@
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "core/replay.h"
+#include "core/state.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
 #include "rtx/rtx.h"
@@ -165,9 +166,11 @@ static float frameGain(struct gainState *g, const float *in)
 
 static void toPcm(struct gainState *g, float *a, stream_sample_t *out)
 {
+    static const float boostTbl[4] = { 1.0f, 1.41421356f, 2.0f, 2.0f };
+    float boost = boostTbl[state.settings.digRxBoost & 3u];
     for (unsigned i = 0u; i < FRAME_SAMPLES; i++)
         a[i] *= NEO_SCALE;
-    float k = frameGain(g, a);
+    float k = frameGain(g, a) * boost;
     for (unsigned i = 0u; i < FRAME_SAMPLES; i++) {
         float v = a[i] * k;
         out[i] = (v > 32767.0f)  ? 32767 :

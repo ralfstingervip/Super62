@@ -10,6 +10,7 @@
 #include <cstring>
 #include "hwconfig.h"
 #include "core/aprs.h"
+#include "core/utils.h"
 #include "interfaces/delays.h"
 #include "interfaces/radio.h"
 #include "rtx/rtx.h"
@@ -61,7 +62,11 @@ static afsk_demod_t demod APRS_BSS_ATTR;
 #define CSMA_PERSIST 63
 /* The channel is busy above the FM squelch level, but never below this
  * (squelch 0 would mean never clear) */
-#define CSMA_FLOOR_DBM -110
+#ifdef TARGET_C62
+#define CSMA_FLOOR_DBM (-97)
+#else
+#define CSMA_FLOOR_DBM (-110)
+#endif
 /* A frame that finds no clear channel in this time is dropped */
 #define CSMA_GIVEUP_MS 30000
 
@@ -219,7 +224,10 @@ void OpMode_APRS::update(rtxStatus_t *const status, const bool newCfg)
             if (outputStream_sync(txStream, true))
                 return;
         }
-        endTx(out != NULL && n == 0 && !late);
+        bool done = (out != NULL && n == 0 && !late);
+        if (!done)
+            aprs_txDrop();
+        endTx(done);
         status->opStatus = OFF; /* Back to RX below */
     }
 
@@ -227,33 +235,39 @@ void OpMode_APRS::update(rtxStatus_t *const status, const bool newCfg)
     if (txPending
         && (status->txDisable != 0 || !aprs_txAllowed(status->txFrequency))) {
         txPending = false;
+        aprs_txDrop();
     }
     if (!txPending) {
         uint8_t frame[AX25_MAX_FRAME];
         size_t len = aprs_txNext(frame, sizeof(frame));
-        if (len > 0 && status->txDisable == 0
-            && aprs_txAllowed(status->txFrequency)
-            && afsk_modInit(&mod, frame, len, TX_DELAY_FLAGS, TX_TAIL_FLAGS,
-                            TX_AMPLITUDE)) {
-            txPending = true;
-            queuedAt = getTick();
-            nextSlot = queuedAt + CSMA_SLOT_MS; /* Lets the RSSI settle */
+        if (len > 0) {
+            if (status->txDisable == 0 && aprs_txAllowed(status->txFrequency)
+                && afsk_modInit(&mod, frame, len, TX_DELAY_FLAGS, TX_TAIL_FLAGS,
+                                TX_AMPLITUDE)) {
+                txPending = true;
+                queuedAt = getTick();
+                nextSlot = queuedAt + CSMA_SLOT_MS; /* Lets the RSSI settle */
+            } else {
+                aprs_txDrop();
+            }
         }
     }
 
     /* CSMA, checked while receiving (the RSSI is updated in RX only) */
     if (txPending && status->opStatus == RX && getTick() >= nextSlot) {
-        rssi_t level = -127 + (status->sqlLevel * 66) / 15; /* As FM */
+        rssi_t level = sql_levelToDbm(status->sqlLevel);
         if (level < CSMA_FLOOR_DBM)
             level = CSMA_FLOOR_DBM;
         bool clear = rtx_getRssi() <= level;
         nextSlot = getTick() + CSMA_SLOT_MS;
         if (getTick() - queuedAt > CSMA_GIVEUP_MS) {
             txPending = false;
+            aprs_txDrop();
         } else if (clear && ((rand() >> 8) & 0xFF) <= CSMA_PERSIST) {
             txPending = false;
             if (startTx(status))
                 return;
+            aprs_txDrop();
             status->opStatus = OFF; /* No TX path: back to RX below */
         }
     }

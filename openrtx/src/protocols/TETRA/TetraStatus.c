@@ -280,7 +280,9 @@ static void onCall(const struct tetra_call *c)
                     c->encrypted, now);
 
     /* One call at a time is shown and played */
-    if (!tetraFocus_offer(&focus, c->call_id, c->usage_marker, alarm, now))
+    bool playable = !c->encrypted && c->circuit_type == 0;
+    if (!tetraFocus_offer(&focus, c->call_id, c->usage_marker, alarm, playable,
+                          now))
         return;
 
     /* A new call identifier replaces the shown call */
@@ -327,8 +329,10 @@ static bool onTraffic(const struct tetra_traffic *t)
                        now);
 
     /* On a followed call's carrier, all traffic is that call's */
+    bool playable = !t->encrypted && t->circuit_type == 0;
     if (status.followHz == 0
-        && !tetraFocus_offer(&focus, t->call_id, t->usage_marker, false, now))
+        && !tetraFocus_offer(&focus, t->call_id, t->usage_marker, false,
+                             playable, now))
         return false;
 
     /* A new transmission: after a pause, or another talker */
@@ -478,6 +482,26 @@ void tetraStatus_endCall(void)
     status.call = false;
     status.talker = 0;
     status.callAlarm = false;
+    pthread_mutex_unlock(&statusMutex);
+}
+
+void tetraStatus_select(uint16_t callId, uint32_t dst, uint32_t talker,
+                        bool group)
+{
+    long long now = getTick();
+    bool alarm = tetraIds_isAlarm(dst) || tetraIds_isAlarm(talker);
+
+    pthread_mutex_lock(&statusMutex);
+    tetraFocus_init(&focus);
+    tetraFocus_offer(&focus, callId, 0, alarm, true, now);
+    status.call = true;
+    status.callId = callId;
+    status.callDst = dst;
+    status.talker = talker;
+    status.callGroup = group;
+    status.callEncrypted = false;
+    status.callAlarm = alarm;
+    lastCall = now;
     pthread_mutex_unlock(&statusMutex);
 }
 

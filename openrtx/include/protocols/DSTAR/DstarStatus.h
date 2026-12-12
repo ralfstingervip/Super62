@@ -158,6 +158,26 @@ void dstarStatus_requestSkip(void);
  */
 bool dstarStatus_takeSkip(void);
 
+/**
+ * \brief Set a one-shot TX UR callsign override (cleared after one clean TX).
+ *
+ * @param ur: up to 8-character UR callsign/command (NULL or "" clears it).
+ */
+void dstarStatus_setOneShotUr(const char *ur);
+
+/**
+ * \brief Read the pending one-shot TX UR override, if any.
+ *
+ * @param out: 9-byte destination buffer (may be NULL).
+ * @return true if a one-shot UR is currently set.
+ */
+bool dstarStatus_getOneShotUr(char out[9]);
+
+/**
+ * \brief Clear any pending one-shot TX UR override.
+ */
+void dstarStatus_clearOneShotUr(void);
+
 #ifdef __cplusplus
 }
 #endif

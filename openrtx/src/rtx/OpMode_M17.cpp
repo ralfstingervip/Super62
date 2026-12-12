@@ -23,6 +23,16 @@ static char taggedSrc[10];
 #include "core/state.h"
 #include "core/utils.h"
 #include "rtx/rtx.h"
+#if defined(CONFIG_VOX) && defined(CONFIG_DMR_TX)
+#include "rtx/OpMode_DMR.hpp"
+#endif
+
+static bool m17SkipReq;
+
+extern "C" void m17_skipCall(void)
+{
+    __atomic_store_n(&m17SkipReq, true, __ATOMIC_RELEASE);
+}
 
 #ifdef PLATFORM_MOD17
 #include "calibration/calibInfo_Mod17.h"
@@ -36,7 +46,10 @@ using namespace M17;
 
 OpMode_M17::OpMode_M17() : startRx(false), startTx(false), locked(false),
                            dataValid(false), extendedCall(false),
-                           invertTxPhase(false), invertRxPhase(false)
+                           invertTxPhase(false), invertRxPhase(false),
+                           decodeFailed(false), txFailed(false),
+                           streamSkipped(false), rxAudioPath(-1),
+                           txAudioPath(-1)
 {
 
 }
@@ -51,25 +64,77 @@ void OpMode_M17::enable()
     codec_init();
     modulator.init();
     demodulator.init();
-    locked       = false;
-    dataValid    = false;
-    extendedCall = false;
-    startRx      = true;
-    startTx      = false;
+    locked        = false;
+    dataValid     = false;
+    extendedCall  = false;
+    decodeFailed  = false;
+    txFailed      = false;
+    streamSkipped = false;
+    __atomic_store_n(&m17SkipReq, false, __ATOMIC_RELEASE);
+    startRx       = true;
+    startTx       = false;
 }
 
 void OpMode_M17::disable()
 {
-    startRx = false;
-    startTx = false;
+    startRx       = false;
+    startTx       = false;
+    decodeFailed  = false;
+    txFailed      = false;
+    streamSkipped = false;
+    __atomic_store_n(&m17SkipReq, false, __ATOMIC_RELEASE);
+    #if defined(CONFIG_VOX) && defined(CONFIG_DMR_TX)
+    dmrTxVoxOff();
+    #endif
     platform_ledOff(GREEN);
     platform_ledOff(RED);
+    codec_stop(rxAudioPath);
+    codec_stop(txAudioPath);
     audioPath_release(rxAudioPath);
     audioPath_release(txAudioPath);
+    rxAudioPath = -1;
+    txAudioPath = -1;
     codec_terminate();
     radio_disableRtx();
     modulator.terminate();
     demodulator.terminate();
+}
+
+bool OpMode_M17::txKeyed(const rtxStatus_t *status)
+{
+    bool ptt = platform_getPttStatus();
+    bool vox = false;
+    #if defined(CONFIG_VOX) && defined(CONFIG_DMR_TX)
+    vox = dmrTxVox(status, locked || dataValid);
+    #else
+    (void) status;
+    #endif
+    return ptt || vox;
+}
+
+bool OpMode_M17::txAllowed(const rtxStatus_t *status)
+{
+    bool keyed = txKeyed(status);
+    if(!keyed)
+        txFailed = false;
+    if(!keyed || txFailed)
+        return false;
+
+    if(status->txDisable != 0)
+    {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_RX_ONLY);
+        return false;
+    }
+
+    if(!callsign_isSet(state.settings.callsign))
+    {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_NO_CALL);
+        return false;
+    }
+
+    return true;
 }
 
 void OpMode_M17::update(rtxStatus_t *const status, const bool newCfg)
@@ -148,6 +213,7 @@ void OpMode_M17::offState(rtxStatus_t *const status)
 
     codec_stop(txAudioPath);
     audioPath_release(txAudioPath);
+    txAudioPath = -1;
 
     if(startRx)
     {
@@ -155,7 +221,7 @@ void OpMode_M17::offState(rtxStatus_t *const status)
         return;
     }
 
-    if(platform_getPttStatus() && (status->txDisable == 0))
+    if(txAllowed(status))
     {
         startTx = true;
         status->opStatus = TX;
@@ -188,6 +254,15 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
         locked = lock;
     }
 
+    // Handle UI ESC mute request for the current RX stream
+    if(__atomic_exchange_n(&m17SkipReq, false, __ATOMIC_ACQ_REL) && locked)
+    {
+        streamSkipped = true;
+        codec_stop(rxAudioPath);
+        audioPath_release(rxAudioPath);
+        rxAudioPath = -1;
+    }
+
     if(locked)
     {
         // Process new data
@@ -195,6 +270,8 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
         {
             auto& frame   = demodulator.getFrame();
             auto  type    = decoder.decodeFrame(frame);
+            uint16_t errs = decoder.getBitErrors();
+            status->m17BitErr = (errs > 255u) ? 255u : static_cast<uint8_t>(errs);
             auto  lsf     = decoder.getLsf();
             status->lsfOk = lsf.valid();
 
@@ -212,8 +289,10 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
 
                 // Retrieve extended callsign data
                 streamType_t streamType = lsf.getType();
+                bool isEnc = (streamType.fields.encType != ENCRYPTION_NONE);
+                status->m17Enc = isEnc ? 1 : 0;
 
-                if(streamType.fields.encType == ENCRYPTION_NONE)
+                if(!isEnc)
                 {
                     meta_t& meta = lsf.metadata();
 
@@ -246,7 +325,18 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
                             break;
                     }
                 }
-                // M17_src already set above for non-encrypted streams
+                else
+                {
+                    strncpy(status->M17_meta_text, "Encrypted",
+                            sizeof(status->M17_meta_text) - 1);
+                    status->M17_meta_text[sizeof(status->M17_meta_text) - 1] = '\0';
+                    if(rxAudioPath >= 0)
+                    {
+                        codec_stop(rxAudioPath);
+                        audioPath_release(rxAudioPath);
+                        rxAudioPath = -1;
+                    }
+                }
 
                 #ifdef CONFIG_REPLAY
                 // Who it is, for the call history: once a caller
@@ -275,24 +365,36 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
                 bool callMatch = (Callsign(status->source_address) == dst)
                                || dst.isSpecial();
 
-                // Open audio path only if CAN and callsign match
+                // Open audio path only if clear, unmuted, CAN and callsign match
                 uint8_t pthSts = audioPath_getStatus(rxAudioPath);
-                if((pthSts == PATH_CLOSED) && (canMatch == true) && (callMatch == true))
+                if(!isEnc && !streamSkipped && !decodeFailed
+                   && (pthSts == PATH_CLOSED) && canMatch && callMatch)
                 {
                     rxAudioPath = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_RX);
                     pthSts = audioPath_getStatus(rxAudioPath);
                 }
 
-                // Extract audio data and sent it to codec
-                if((type == FrameType::STREAM) && (pthSts == PATH_OPEN))
+                // Extract audio data and send it to codec
+                if(!isEnc && !streamSkipped && !decodeFailed
+                   && (type == FrameType::STREAM) && (pthSts == PATH_OPEN))
                 {
                     // (re)start codec2 module if not already up
                     if(codec_running() == false)
-                        codec_startDecode(rxAudioPath);
+                    {
+                        if(!codec_startDecode(rxAudioPath))
+                        {
+                            decodeFailed = true;
+                            audioPath_release(rxAudioPath);
+                            rxAudioPath = -1;
+                        }
+                    }
 
-                    StreamFrame sf = decoder.getStreamFrame();
-                    codec_pushFrame(sf.data(),     false);
-                    codec_pushFrame(sf.data() + 8, false);
+                    if(!decodeFailed)
+                    {
+                        StreamFrame sf = decoder.getStreamFrame();
+                        codec_pushFrame(sf.data(),     false);
+                        codec_pushFrame(sf.data() + 8, false);
+                    }
                 }
             }
         }
@@ -300,7 +402,7 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
 
     locked = lock;
 
-    if(platform_getPttStatus() && (status->txDisable == 0))
+    if(txAllowed(status))
     {
         demodulator.stopBasebandSampling();
         locked = false;
@@ -310,12 +412,16 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
     // Force invalidation of LSF data as soon as lock is lost (for whatever cause)
     if(locked == false)
     {
-        status->lsfOk = false;
+        status->lsfOk     = false;
+        status->m17Enc    = 0;
+        status->m17BitErr = 0;
         #ifdef CONFIG_REPLAY
         taggedSrc[0] = '\0';
         #endif
         dataValid     = false;
         extendedCall  = false;
+        decodeFailed  = false;
+        streamSkipped = false;
         status->M17_meta_text[0] = '\0';
         status->M17_link[0] = '\0';
         status->M17_refl[0] = '\0';
@@ -323,6 +429,7 @@ void OpMode_M17::rxState(rtxStatus_t *const status)
         metaText.reset();
         codec_stop(rxAudioPath);
         audioPath_release(rxAudioPath);
+        rxAudioPath = -1;
     }
 }
 
@@ -364,7 +471,20 @@ void OpMode_M17::txState(rtxStatus_t *const status)
         encoder.encodeLsf(lsf, m17Frame);
 
         txAudioPath = audioPath_request(SOURCE_MIC, SINK_MCU, PRIO_TX);
-        codec_startEncode(txAudioPath);
+        if((txAudioPath < 0) || !codec_startEncode(txAudioPath))
+        {
+            if(txAudioPath >= 0)
+            {
+                codec_stop(txAudioPath);
+                audioPath_release(txAudioPath);
+                txAudioPath = -1;
+            }
+            txFailed = true;
+            rtx_setTxRefuse(TX_REFUSE_CODEC);
+            startRx = true;
+            status->opStatus = OFF;
+            return;
+        }
         radio_enableTx();
 
         modulator.invertPhase(invertTxPhase);
@@ -373,14 +493,24 @@ void OpMode_M17::txState(rtxStatus_t *const status)
         modulator.sendFrame(m17Frame);
     }
     payload_t dataFrame;
+    dataFrame.fill(0);
     bool      lastFrame = false;
 
     // Wait until there are 16 bytes of compressed speech, then send them
-    codec_popFrame(dataFrame.data(),     true);
-    codec_popFrame(dataFrame.data() + 8, true);
-
-    if(platform_getPttStatus() == false)
+    int rc1 = codec_popFrame(dataFrame.data(),     true);
+    int rc2 = (rc1 == 0) ? codec_popFrame(dataFrame.data() + 8, true) : rc1;
+    if((rc1 != 0) || (rc2 != 0))
     {
+        txFailed  = true;
+        rtx_setTxRefuse(TX_REFUSE_CODEC);
+        lastFrame = true;
+        startRx   = true;
+        status->opStatus = OFF;
+    }
+    else if(!txKeyed(status) || (status->txDisable != 0))
+    {
+        if(status->txDisable != 0)
+            txFailed = true;
         lastFrame = true;
         startRx   = true;
         status->opStatus = OFF;

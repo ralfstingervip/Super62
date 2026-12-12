@@ -23,6 +23,7 @@ extern "C" {
 
 #define P25_STATUS_RECENT  8
 #define P25_STATUS_HANG_MS 3000 /**< Keep ended call shown this long, ms */
+#define P25_MAX_LOCKOUTS   16   /**< Temporary RAM talkgroup lockout table */
 
 /** Call metadata snapshot (matches P25Link's p25CallInfo fields) */
 struct p25Call {
@@ -43,15 +44,18 @@ struct p25Call {
 
 struct p25StatusCall {
     struct p25Call call;
-    long long start; /**< Tick the call started, ms */
-    long long last;  /**< Tick it was last heard or ended, ms */
-    bool active;     /**< Call currently active */
+    long long start;    /**< Tick the call started, ms */
+    long long last;     /**< Tick it was last heard or ended, ms */
+    uint32_t vcHz;      /**< Voice channel frequency, Hz (0 if unknown) */
+    uint8_t missReason; /**< enum p25MissReason (0 = normal followed call) */
+    bool active;        /**< Call currently active */
 };
 
 struct p25Filter {
     uint16_t nacFilter; /**< 0 = Any, else NAC + 1 (1..4096) */
     bool follow;        /**< Follow trunked voice grants */
     bool showEnc;       /**< Show encrypted calls muted instead of skipping */
+    bool monitorAll;    /**< True = bypass allow-list and monitor all TGs */
 };
 
 struct p25Status {
@@ -79,6 +83,8 @@ struct p25Status {
     uint16_t sysId;
     uint8_t rfssId;
     uint8_t siteId;
+    uint16_t patchMember;       /**< Active patch member TG for current call */
+    struct p25GrantMiss lastMiss; /**< Most recent unfollowed trunk grant */
 };
 
 /**
@@ -162,6 +168,37 @@ uint16_t p25Status_heldTg(void);
  * @param showEnc: true to display encrypted calls muted instead of skipping.
  */
 void p25Status_setFilter(uint16_t nacFilter, bool follow, bool showEnc);
+
+/**
+ * Set whether to monitor all talkgroups (bypassing the P25X allow-list).
+ */
+void p25Status_setMonitorAll(bool monitorAll);
+
+/**
+ * Toggle a talkgroup in the 16-entry RAM lockout list.
+ * @return true if tgid is now locked out, false if removed.
+ */
+bool p25Status_lockoutToggle(uint16_t tgid);
+
+/**
+ * Return true if tgid is in the temporary RAM lockout list.
+ */
+bool p25Status_isLockedOut(uint16_t tgid);
+
+/**
+ * Return the number of talkgroups in the temporary RAM lockout list.
+ */
+uint8_t p25Status_lockoutCount(void);
+
+/**
+ * Clear all temporary RAM talkgroup lockouts.
+ */
+void p25Status_clearLockouts(void);
+
+/**
+ * Return the first active patch member TG for supergroup sg (0 if none).
+ */
+uint16_t p25Status_patchMember(uint16_t sg);
 
 /**
  * Copy the current filter settings atomically.

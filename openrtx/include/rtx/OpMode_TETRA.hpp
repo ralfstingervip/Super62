@@ -63,4 +63,15 @@ private:
     streamId basebandId;
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+int32_t tetra_afcApplied(void);
+void tetra_resetAfc(void);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif /* OPMODE_TETRA_H */

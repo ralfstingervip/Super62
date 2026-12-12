@@ -145,8 +145,8 @@ static void parseLcWord(struct p25Link *l, const uint8_t lc[9])
     l->call.mfid = mfid;
     l->call.lateEntry = !l->seenHdu;
 
-    if (!implicit && lco == 0x00u && mfid == 0x00u) {
-        /* Group Voice Channel User */
+    if (!implicit && lco == 0x00u && (mfid == 0x00u || mfid == 0x90u)) {
+        /* Group Voice Channel User (or Motorola Group Regroup VCU) */
         uint8_t opts = lc[2];
         uint16_t tgid = (uint16_t)(((uint16_t)lc[4] << 8) | lc[5]);
         uint32_t src = ((uint32_t)lc[6] << 16)

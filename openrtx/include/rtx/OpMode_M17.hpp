@@ -15,6 +15,15 @@
 #include "core/audio_path.h"
 #include "OpMode.hpp"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+/** Request muting the current M17 RX stream until unlock (UI ESC). */
+void m17_skipCall(void);
+#ifdef __cplusplus
+}
+#endif
+
 /**
  * Specialisation of the OpMode class for the management of M17 operating mode.
  */
@@ -120,6 +129,8 @@ private:
      * \return true if local an incoming callsigns match.
      */
     bool compareCallsigns(const std::string& localCs, const std::string& incomingCs);
+    bool txKeyed(const rtxStatus_t *status);
+    bool txAllowed(const rtxStatus_t *status);
 
     // GPS update interval in superframes. Each superframe is 6 LICH frames
     // (~240 ms), so 25 superframes ≈ 6 seconds.
@@ -132,6 +143,9 @@ private:
     bool extendedCall;                 ///< Extended callsign data received
     bool invertTxPhase;                ///< TX signal phase inversion setting.
     bool invertRxPhase;                ///< RX signal phase inversion setting.
+    bool decodeFailed;                 ///< RX Codec2 start failed for this lock.
+    bool txFailed;                     ///< TX refused/failed, latched until unkey.
+    bool streamSkipped;                ///< Current RX stream muted until unlock.
     pathId rxAudioPath;                ///< Audio path ID for RX
     pathId txAudioPath;                ///< Audio path ID for TX
     M17::Modulator    modulator;    ///< M17 modulator.

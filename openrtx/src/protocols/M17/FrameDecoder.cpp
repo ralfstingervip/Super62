@@ -15,7 +15,7 @@
 
 using namespace M17;
 
-FrameDecoder::FrameDecoder()
+FrameDecoder::FrameDecoder() : lsfSegmentMap(0), lastBitErrs(0)
 {
 }
 
@@ -26,6 +26,7 @@ FrameDecoder::~FrameDecoder()
 void FrameDecoder::reset()
 {
     lsfSegmentMap = 0;
+    lastBitErrs   = 0;
     lsf.clear();
     lsfFromLich.clear();
     streamFrame.clear();
@@ -125,7 +126,7 @@ void FrameDecoder::decodeLSF(const std::array<uint8_t, 46> &data)
 {
     std::array<uint8_t, sizeof(LinkSetupFrame)> tmp;
 
-    viterbi.decodePunctured(data, tmp, LSF_PUNCTURE);
+    lastBitErrs = viterbi.decodePunctured(data, tmp, LSF_PUNCTURE);
     memcpy(&lsf.data, tmp.data(), tmp.size());
 }
 
@@ -137,6 +138,7 @@ void FrameDecoder::decodePacket(const std::array<uint8_t, 46> &data)
     std::array<uint8_t, PacketFrame::FRAME_SIZE> tmp;
 
     uint16_t bitErrs = viterbi.decodePunctured(data, tmp, PACKET_PUNCTURE);
+    lastBitErrs = bitErrs;
 
     // Viterbi decoding of P3-punctured packets produces a 2-bit right shift:
     // encoding 26 bytes (208 bits) with flush gives 210 Viterbi steps → 420
@@ -193,6 +195,7 @@ void FrameDecoder::decodeStream(const std::array<uint8_t, 46> &data)
 
     // Skip payload copy if BER is too high to avoid audio artifacts
     uint16_t bitErrs = viterbi.decodePunctured(punctured, tmp, DATA_PUNCTURE);
+    lastBitErrs = bitErrs;
     if (bitErrs < MAX_VITERBI_ERRORS)
         memcpy(&streamFrame.frameData, tmp.data(), tmp.size());
 }

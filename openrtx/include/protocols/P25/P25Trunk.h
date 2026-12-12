@@ -43,6 +43,33 @@ extern "C" {
 #define P25_TRUNK_MANUAL_SKIP_MS  4000
 #define P25_TRUNK_ACQ_SKIP_MS     1500
 #define P25_TRUNK_PATCH_EXPIRY_MS 60000
+#define P25_TRUNK_LOW_QUAL_PCT    50u
+#define P25_TRUNK_LOW_QUAL_MS     10000
+
+/** Reason a trunked voice channel grant was not followed */
+enum p25MissReason {
+    P25_MISS_NONE = 0,
+    P25_MISS_NOIDEN,    /**< Channel's IDEN band plan entry not yet learned */
+    P25_MISS_BAND,      /**< Resolved frequency outside radio RX bands */
+    P25_MISS_TDMA,      /**< Phase 2 TDMA grant (cannot decode) */
+    P25_MISS_ENC,       /**< Encrypted grant skipped (!showEnc) */
+    P25_MISS_NOFOLLOW,  /**< Trunk grant following disabled */
+    P25_MISS_FILTER,    /**< Rejected by allow/block/hold/UU filter */
+};
+
+/** Most recent dropped/unfollowed trunked voice grant */
+struct p25GrantMiss {
+    enum p25MissReason reason;
+    bool isGroup;
+    bool encrypted;
+    bool emergency;
+    uint16_t ch;
+    uint16_t tgid;
+    uint32_t dst;
+    uint32_t src;
+    uint32_t freqHz;    /**< Computed frequency if IDEN known, else 0 */
+    long long tickMs;
+};
 
 /** Valid receive frequency range, Hz */
 struct p25Band {
@@ -180,15 +207,20 @@ struct p25Trunk {
     /* Rolling 1 s CC quality */
     struct p25QualBucket qual[P25_TRUNK_QUAL_BUCKETS];
     uint8_t ccQualityPct;
+    long long lowQualSinceMs;
 
-    /* Filter & hold */
+    /* Filter, hold & tuning */
     uint16_t heldTg;
+    uint32_t hangMs;
+    bool emergAny;
+    bool followUu;
     p25TrunkAllowFn allowTg;
     p25TrunkBlockFn blockTg;
     void *filterCtx;
 
     /* Active voice grant and timing */
     struct p25Grant activeGrant;
+    struct p25GrantMiss lastMiss;
     long long stateSinceMs;
     long long lastTsbkMs;
     long long lastVoiceMs;
@@ -237,9 +269,25 @@ void p25Trunk_setFilter(struct p25Trunk *t, p25TrunkAllowFn allowTg,
 void p25Trunk_setOptions(struct p25Trunk *t, bool followEnabled, bool showEnc);
 
 /**
+ * Configure trunking hang time, emergency bypass, and unit-to-unit follow.
+ */
+void p25Trunk_setTuning(struct p25Trunk *t, uint32_t hangMs, bool emergAny,
+                        bool followUu);
+
+/**
  * Set or clear talkgroup hold (0 = no hold).
  */
 void p25Trunk_setHoldTg(struct p25Trunk *t, uint16_t tgid);
+
+/**
+ * Resolve a 16-bit P25 channel number to Hz, distinguishing NOIDEN, BAND,
+ * and TDMA while still writing the computed frequency to *outHz when IDEN
+ * is known.
+ *
+ * @return P25_MISS_NONE if followable FDMA and in band, else miss reason.
+ */
+enum p25MissReason p25Trunk_resolveChan(const struct p25Trunk *t, uint16_t ch,
+                                        uint32_t *outHz, bool *outTdma);
 
 /**
  * Resolve a 16-bit P25 channel number to Hz using the learned IDEN table.
@@ -294,6 +342,26 @@ struct p25TrunkAction p25Trunk_onVoiceEnc(struct p25Trunk *t, long long nowMs);
  */
 struct p25TrunkAction p25Trunk_onManualSkip(struct p25Trunk *t,
                                             long long nowMs);
+
+/**
+ * Return true if a decoded VC talkgroup matches the active grant (including
+ * active patch supergroup/member mappings).
+ */
+bool p25Trunk_tgMatchesGrant(const struct p25Trunk *t, uint16_t tgid,
+                             long long nowMs);
+
+/**
+ * Notify that the active VC is carrying a different talkgroup than granted.
+ * Returns to CC immediately without arming post-call hangtime.
+ */
+struct p25TrunkAction p25Trunk_onVoiceMismatch(struct p25Trunk *t,
+                                               long long nowMs);
+
+/**
+ * Return the first active patch member TG for supergroup sg (0 if none).
+ */
+uint16_t p25Trunk_patchMember(const struct p25Trunk *t, uint16_t sg,
+                              long long nowMs);
 
 /**
  * Notify that the radio completed returning to CC (transitions CC_RETURN

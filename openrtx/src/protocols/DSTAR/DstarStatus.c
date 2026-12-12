@@ -28,6 +28,7 @@ static struct dstarStatus status DSTAR_MEMORY;
 static bool statusInited;
 static bool callStopped;
 static bool skipRequested;
+static char oneShotUr[9];
 
 static void ensureInitLocked(void)
 {
@@ -279,4 +280,36 @@ bool dstarStatus_takeSkip(void)
     skipRequested = false;
     pthread_mutex_unlock(&statusMutex);
     return took;
+}
+
+void dstarStatus_setOneShotUr(const char *ur)
+{
+    pthread_mutex_lock(&statusMutex);
+    memset(oneShotUr, 0, sizeof(oneShotUr));
+    if (ur != NULL) {
+        size_t n = 0u;
+        while (n < 8u && ur[n] != '\0') {
+            oneShotUr[n] = ur[n];
+            n++;
+        }
+        oneShotUr[n] = '\0';
+    }
+    pthread_mutex_unlock(&statusMutex);
+}
+
+bool dstarStatus_getOneShotUr(char out[9])
+{
+    pthread_mutex_lock(&statusMutex);
+    bool set = (oneShotUr[0] != '\0');
+    if (out != NULL)
+        memcpy(out, oneShotUr, sizeof(oneShotUr));
+    pthread_mutex_unlock(&statusMutex);
+    return set;
+}
+
+void dstarStatus_clearOneShotUr(void)
+{
+    pthread_mutex_lock(&statusMutex);
+    oneShotUr[0] = '\0';
+    pthread_mutex_unlock(&statusMutex);
 }

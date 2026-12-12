@@ -57,7 +57,7 @@ extern "C" {
 /**
  * Serving cell weaker than this, averaged: check the neighbours, dBm. On a
  * C62 decoding starts to suffer at about -90 dBm and fails at about -94
- * (scripts/c62/README.md, section 9): move before that.
+ * (scripts/c62/TETRA.md): move before that.
  */
 #define TETRA_ROAM_WEAK_DBM -88
 /**

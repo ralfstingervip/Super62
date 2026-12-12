@@ -5,6 +5,9 @@
  */
 
 #include "interfaces/radio.h"
+#include "interfaces/delays.h"
+#include "interfaces/platform.h"
+#include "core/state.h"
 #include "hwconfig.h"
 #include <string.h>
 #include "rtx/rtx.h"
@@ -37,6 +40,11 @@ static const rtxStatus_t *newCnf;       // Pointer for incoming config messages
 static rtxStatus_t        rtxStatus;    // RTX driver status
 static rssi_t             rssi;         // Current RSSI in dBm
 static bool               reinitFilter; // Flag for RSSI filter re-initialisation
+static uint8_t            txRefuse;     // Pending TX refusal reason (atomic)
+static long long          txStartTick;  // Tick when current TX started
+static bool               txTiming;     // True while timing a TX session
+static bool               totTripped;   // True after TOT cut off TX until PTT release
+static uint8_t            cfgTxDisable; // Configured txDisable before TOT override
 
 static OpMode  *currMode;               // Pointer to currently active opMode handler
 static OpMode     noMode;               // Empty opMode handler for opmode::NONE
@@ -108,6 +116,11 @@ void rtx_init(pthread_mutex_t *m)
      */
     rssi         = radio_getRssi();
     reinitFilter = false;
+    txRefuse     = TX_REFUSE_NONE;
+    txStartTick  = 0;
+    txTiming     = false;
+    totTripped   = false;
+    cfgTxDisable = 0;
 }
 
 void rtx_terminate()
@@ -148,6 +161,9 @@ void rtx_task()
             uint8_t tmp = rtxStatus.opStatus;
             memcpy(&rtxStatus, newCnf, sizeof(rtxStatus_t));
             rtxStatus.opStatus = tmp;
+            cfgTxDisable = rtxStatus.txDisable;
+            if(totTripped)
+                rtxStatus.txDisable = 1;
 
             reconfigure = true;
             newCnf = NULL;
@@ -263,11 +279,71 @@ void rtx_task()
     }
 
     /*
+     * Global TX Time-Out Timer (exempting APRS which has its own 4 s failsafe).
+     * Force txDisable until PTT is released once TOT expires.
+     */
+    if(rtxStatus.opStatus == TX)
+    {
+        long long now = getTick();
+        if(!txTiming)
+        {
+            txStartTick = now;
+            txTiming    = true;
+        }
+        else if(!totTripped && (rtxStatus.opMode != OPMODE_APRS))
+        {
+            uint32_t totMs = rtx_totMs(state.settings.txTimeout);
+            if((totMs > 0u) && ((now - txStartTick) >= (long long)totMs))
+            {
+                totTripped          = true;
+                rtxStatus.txDisable = 1;
+                rtx_setTxRefuse(TX_REFUSE_TOT);
+            }
+        }
+    }
+    else
+    {
+        if(totTripped)
+        {
+            if(!platform_getPttStatus())
+            {
+                totTripped          = false;
+                txTiming            = false;
+                rtxStatus.txDisable = cfgTxDisable;
+            }
+            else
+            {
+                rtxStatus.txDisable = 1;
+            }
+        }
+        else if(!platform_getPttStatus())
+        {
+            txTiming = false;
+        }
+    }
+
+    /*
      * Forward the periodic update step to the currently active opMode handler.
      * Call is placed after RSSI update to allow handler's code have a fresh
      * version of the RSSI level.
      */
     currMode->update(&rtxStatus, reconfigure);
+
+    if((rtxStatus.opStatus == TX) && !txTiming)
+    {
+        txStartTick = getTick();
+        txTiming    = true;
+    }
+}
+
+void rtx_setTxRefuse(uint8_t reason)
+{
+    __atomic_store_n(&txRefuse, reason, __ATOMIC_RELEASE);
+}
+
+uint8_t rtx_takeTxRefuse(void)
+{
+    return __atomic_exchange_n(&txRefuse, TX_REFUSE_NONE, __ATOMIC_ACQ_REL);
 }
 
 rssi_t rtx_getRssi()

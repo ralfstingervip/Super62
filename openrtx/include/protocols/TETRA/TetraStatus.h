@@ -164,6 +164,18 @@ void tetraStatus_setMeasured(const struct tetraStatusMeasured *m, unsigned n);
  */
 void tetraStatus_endCall(void);
 
+/**
+ * Force focus and status onto a specific playable call (e.g. priority
+ * takeover, retune, or late join).
+ *
+ * @param callId: call identifier.
+ * @param dst: called (group) SSI, 0 if unknown.
+ * @param talker: talking party SSI, 0 if unknown.
+ * @param group: true for a group call.
+ */
+void tetraStatus_select(uint16_t callId, uint32_t dst, uint32_t talker,
+                        bool group);
+
 /** Messages (SDS) kept, newest first */
 #define TETRA_MESSAGES_KEPT 20
 
@@ -306,6 +318,16 @@ void tetra_getDiag(struct tetraDiag *out);
  * (CONFIG_TETRA_EQ_INIT) rather than a pass-through.
  */
 void tetra_requestReset(bool seedEqualizer);
+
+/**
+ * Return the AFC fine-tuning offset currently applied to the receiver, Hz.
+ */
+int32_t tetra_afcApplied(void);
+
+/**
+ * Reset the learned and applied TETRA AFC offset to 0 Hz.
+ */
+void tetra_resetAfc(void);
 
 #ifdef __cplusplus
 }

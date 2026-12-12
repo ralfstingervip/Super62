@@ -9,6 +9,8 @@
 #include "hwconfig.h"
 #include "interfaces/radio.h"
 #include "core/state.h"
+#include "core/ui.h"
+#include "core/utils.h"
 #include "core/roger_beep.h"
 #include "core/fast_copy.h"
 #include "core/spectrum.h"
@@ -59,6 +61,9 @@ static bool borrowed;
 #ifdef CONFIG_SPECTRUM
 static bool rxChanOpen;
 #endif
+static long long rfSqlCloseTick;
+static bool txRefused;
+static bool prevKeyed;
 
 OpMode_FM::OpMode_FM() : rfSqlOpen(false), sqlOpen(false), enterRx(true)
 {
@@ -71,9 +76,12 @@ OpMode_FM::~OpMode_FM()
 void OpMode_FM::enable()
 {
     // When starting, close squelch and prepare for entering in RX mode.
-    rfSqlOpen = false;
-    sqlOpen   = false;
-    enterRx   = true;
+    rfSqlOpen      = false;
+    sqlOpen        = false;
+    enterRx        = true;
+    rfSqlCloseTick = 0;
+    txRefused      = false;
+    prevKeyed      = false;
     #ifdef CONFIG_SPECTRUM
     rxChanOpen = false;
     #endif
@@ -182,16 +190,19 @@ void OpMode_FM::disable()
     #ifdef CONFIG_SPECTRUM
     spectrum_stop();
     if(borrowed)
-        spectrum_run(false);
+        spectrum_run(false, false);
     rxChanOpen = false;
     #endif
     #if defined(CONFIG_FAST_COPY) || defined(CONFIG_SPECTRUM)
     borrowed = false;
     #endif
     radio_disableRtx();
-    rfSqlOpen = false;
-    sqlOpen   = false;
-    enterRx   = false;
+    rfSqlOpen      = false;
+    sqlOpen        = false;
+    enterRx        = false;
+    rfSqlCloseTick = 0;
+    txRefused      = false;
+    prevKeyed      = false;
     #ifdef CONFIG_VOX
     if(voxMonitoring)
         audio_setMicMonitor(false);
@@ -287,7 +298,9 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
     #ifdef CONFIG_SPECTRUM
     if(!borrow)
     {
-        borrow = spectrum_run(rxChanOpen);
+        bool silent = (sql_levelToDbm(status->sqlLevel)
+                       <= SPECTRUM_SQL_FLOOR_DBM);
+        borrow = spectrum_run(rxChanOpen, silent);
         // The sweep sleeps through each point's settle time already: only
         // a short yield here, not another 10 ms per point
         borrowSleepMs = 1;
@@ -302,6 +315,7 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
             afOn = false;
         }
         rfSqlOpen = false;
+        rfSqlCloseTick = 0;
         sqlOpen = false;
         #ifdef CONFIG_SPECTRUM
         rxChanOpen = false;
@@ -330,20 +344,59 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
 
     // RX logic
     bool chanOpen = false;
+    bool toneSql  = false;
     if(status->opStatus == RX)
     {
-        // RF squelch mechanism
-        // This turns squelch (0 to 15) into RSSI (-127.0dbm to -61dbm)
-        rssi_t squelch = -127 + (status->sqlLevel * 66) / 15;
-        rssi_t rssi    = rtx_getRssi();
+        // RF squelch mechanism (FM-01 / FM-05 / TOOL-01)
+        rssi_t squelch  = sql_levelToDbm(status->sqlLevel);
+        rssi_t effSql   = squelch;
+        rssi_t rssi     = rtx_getRssi();
+        bool scanRaised = false;
 
-        // Provide a bit of hysteresis, only change state if the RSSI has
-        // moved more than 1dBm on either side of the current squelch setting.
-        if((rfSqlOpen == false) && (rssi > (squelch + 1))) rfSqlOpen = true;
-        if((rfSqlOpen == true)  && (rssi < (squelch - 1))) rfSqlOpen = false;
+        if(ui_scanActive() && (status->rxToneEn == 0)
+           && (effSql <= SPECTRUM_SQL_FLOOR_DBM))
+        {
+            effSql     = SPECTRUM_SQL_FLOOR_DBM + 2;
+            scanRaised = true;
+        }
+
+        if((status->sqlLevel == 0) && !scanRaised)
+        {
+            rfSqlOpen      = true;
+            rfSqlCloseTick = 0;
+        }
+        else
+        {
+            long long now = getTick();
+            if(!rfSqlOpen)
+            {
+                if(rssi > (effSql + 2))
+                {
+                    rfSqlOpen      = true;
+                    rfSqlCloseTick = 0;
+                }
+            }
+            else
+            {
+                if(rssi < (effSql - 2))
+                {
+                    if(rfSqlCloseTick == 0)
+                        rfSqlCloseTick = now;
+                    else if((now - rfSqlCloseTick) >= 180)
+                    {
+                        rfSqlOpen      = false;
+                        rfSqlCloseTick = 0;
+                    }
+                }
+                else
+                {
+                    rfSqlCloseTick = 0;
+                }
+            }
+        }
 
         // Local flags for current RF and tone squelch status
-        bool rfSql   = ((status->rxToneEn == 0) && (rfSqlOpen == true));
+        bool rfSql = ((status->rxToneEn == 0) && rfSqlOpen);
         #ifdef CONFIG_SPECTRUM
         // A squelch at the noise floor is always open: the scope sweeps on,
         // silent, rather than holding on noise for good
@@ -354,8 +407,12 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
                 rfSqlOpen = false;
         }
         #endif
-        bool toneSql = ((status->rxToneEn == 1) && radio_checkRxDigitalSquelch());
+        toneSql = (status->rxToneEn == 1)
+               && (rfSqlOpen || (status->sqlLevel == 0))
+               && radio_checkRxDigitalSquelch();
         chanOpen = rfSql || toneSql;
+        if(status->monitor)
+            chanOpen = true;
     }
     else if((status->opStatus == OFF) && enterRx)
     {
@@ -440,12 +497,40 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
     keyed = voxUpdate(status, sqlOpen || bcastPlay) || ptt;
     #endif
 
-    if(keyed && (status->opStatus != TX) && (status->txDisable == 0))
+    if(!keyed)
+        txRefused = false;
+
+    if(keyed && (status->opStatus != TX))
+    {
+        if(status->txDisable != 0)
+        {
+            // Rising edge only so a mid-TX TOT cut-off is not overwritten
+            if(!prevKeyed && !txRefused)
+            {
+                rtx_setTxRefuse(TX_REFUSE_RX_ONLY);
+                txRefused = true;
+            }
+        }
+        else if(!txRefused)
+        {
+            uint8_t bcl = state.settings.fmBcl;
+            bool bclBlock = ((bcl == 1u) && rfSqlOpen)
+                         || ((bcl == 2u) && rfSqlOpen && !toneSql);
+            if(bclBlock)
+            {
+                txRefused = true;
+                rtx_setTxRefuse(TX_REFUSE_BUSY);
+            }
+        }
+    }
+
+    if(keyed && !txRefused && (status->opStatus != TX) && (status->txDisable == 0))
     {
         audioPath_release(rxAudioPath);
         audioOpen = false;
         afOn = false;
         sqlOpen = false;
+        rfSqlCloseTick = 0;
         #ifdef CONFIG_SPECTRUM
         rxChanOpen = false;
         #endif
@@ -479,7 +564,8 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
 
     #ifdef CONFIG_DTMF
     // A keypad key held while transmitting: its DTMF tones
-    if(keyed && (status->opStatus == TX) && (dtmf_current() != dtmfSending))
+    if(keyed && (status->txDisable == 0) && (status->opStatus == TX)
+       && (dtmf_current() != dtmfSending))
     {
         uint16_t low = 0, high = 0;
         dtmfSending = dtmf_current();
@@ -489,8 +575,11 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
     }
     #endif
 
-    if(!keyed && (status->opStatus == TX))
+    if((!keyed || (status->txDisable != 0)) && (status->opStatus == TX))
     {
+        if(status->txDisable != 0)
+            txRefused = true;
+
         #ifdef CONFIG_DTMF
         if(dtmfSending != 0)
         {
@@ -500,7 +589,8 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         #endif
 
         #ifdef CONFIG_ROGER_BEEP
-        rogerBeep_play(state.settings.rogerBeep, radio_setTxTone);
+        if(status->txDisable == 0)
+            rogerBeep_play(state.settings.rogerBeep, radio_setTxTone);
         #endif
 
         #ifdef CONFIG_REMOTE_AUDIO
@@ -516,16 +606,19 @@ void OpMode_FM::update(rtxStatus_t *const status, const bool newCfg)
         status->opStatus = OFF;
         enterRx = true;
         sqlOpen = false;  // Force squelch to be redetected.
+        rfSqlCloseTick = 0;
         #ifdef CONFIG_SPECTRUM
         rxChanOpen = false;
         #endif
     }
 
+    prevKeyed = keyed;
+
     // Led control logic
     switch(status->opStatus)
     {
         case RX:
-            if(radio_checkRxDigitalSquelch())
+            if(toneSql)
             {
                 platform_ledOn(GREEN);  // Red + green LEDs ("orange"): tone squelch open
                 platform_ledOn(RED);

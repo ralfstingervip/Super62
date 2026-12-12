@@ -6,12 +6,29 @@
 
 #include <pthread.h>
 #include <string.h>
+#if defined(__has_include)
+#if __has_include("hwconfig.h")
+#include "hwconfig.h"
+#endif
+#endif
+#ifdef CONFIG_CHLIST
+#include "core/chlist.h"
+#endif
+#ifdef CONFIG_DMR_RX
+#include "core/state.h"
+#endif
+#ifdef CONFIG_DMR_VOICE
+#include "protocols/DMR/DmrSpeech.h"
+#endif
 #include "protocols/DMR/DmrStatus.h"
 
 static pthread_mutex_t statusMutex = PTHREAD_MUTEX_INITIALIZER;
 static struct dmrStatus status;
 static volatile uint8_t slotFilter;
 static volatile uint8_t ccFilter;
+static volatile uint32_t heldTg;
+static char slotAlias[3][DMR_ALIAS_LEN];
+static char recentAlias[DMR_STATUS_RECENT][DMR_ALIAS_LEN];
 
 void dmr_getStatus(struct dmrStatus *out)
 {
@@ -23,6 +40,12 @@ void dmr_getStatus(struct dmrStatus *out)
 const struct dmrStatusCall *dmr_shownCall(const struct dmrStatus *s,
                                           long long now)
 {
+#ifdef CONFIG_DMR_VOICE
+    uint8_t followed = dmrSpeech_followedSlot();
+    if (followed <= 2u && s->slot[followed].active)
+        return &s->slot[followed];
+#endif
+
     const struct dmrStatusCall *best = NULL;
 
     for (int i = 0; i < 3; i++) {
@@ -55,6 +78,7 @@ void dmrStatus_reset(uint32_t freq)
     status.nRecent = nRecent;
     status.tunedHz = freq;
     memset(stopped, 0, sizeof(stopped));
+    memset(slotAlias, 0, sizeof(slotAlias));
     pthread_mutex_unlock(&statusMutex);
 }
 
@@ -64,7 +88,81 @@ void dmrStatus_setFilter(uint8_t slots, uint8_t colourCode)
     ccFilter = (colourCode <= 16) ? colourCode : 0;
 }
 
-bool dmrStatus_wanted(const struct dmrCall *c)
+void dmrStatus_holdTg(uint32_t tg)
+{
+    heldTg = tg & 0x00ffffffu;
+}
+
+uint32_t dmrStatus_heldTg(void)
+{
+    return heldTg;
+}
+
+void dmrStatus_setAlias(uint8_t slot, const char *alias)
+{
+    if (slot > 2u)
+        return;
+    pthread_mutex_lock(&statusMutex);
+    if (alias == NULL) {
+        slotAlias[slot][0] = '\0';
+    } else {
+        strncpy(slotAlias[slot], alias, DMR_ALIAS_LEN - 1u);
+        slotAlias[slot][DMR_ALIAS_LEN - 1u] = '\0';
+    }
+    pthread_mutex_unlock(&statusMutex);
+}
+
+bool dmr_getAlias(uint8_t slot, char *buf, size_t len)
+{
+    if (buf == NULL || len == 0u)
+        return false;
+    buf[0] = '\0';
+    if (slot > 2u)
+        return false;
+    pthread_mutex_lock(&statusMutex);
+    strncpy(buf, slotAlias[slot], len - 1u);
+    buf[len - 1u] = '\0';
+    pthread_mutex_unlock(&statusMutex);
+    return buf[0] != '\0';
+}
+
+bool dmr_getRecentAlias(uint8_t idx, char *buf, size_t len)
+{
+    if (buf == NULL || len == 0u)
+        return false;
+    buf[0] = '\0';
+    pthread_mutex_lock(&statusMutex);
+    if (idx < status.nRecent) {
+        strncpy(buf, recentAlias[idx], len - 1u);
+        buf[len - 1u] = '\0';
+    }
+    pthread_mutex_unlock(&statusMutex);
+    return buf[0] != '\0';
+}
+
+static bool wantedTgAllowed(const struct dmrCall *c)
+{
+    uint32_t hold = heldTg;
+
+    if (c->ids && c->group && c->dst != 0u) {
+        if (hold != 0u && c->dst != hold)
+            return false;
+#ifdef CONFIG_CHLIST
+        uint8_t fl = chlist_dmrFlags(c->dst);
+        if ((fl & (uint8_t)(CHLIST_DMR_BLOCK >> 24)) != 0u)
+            return false;
+#ifdef CONFIG_DMR_RX
+        if (state.settings.dmrTgListedOnly && chlist_dmrName(c->dst) == NULL)
+            return false;
+#endif
+#endif
+    } else if (hold != 0u && c->ids && !c->group) {
+        return false;
+    }
+    return true;
+}
+
+static bool wantedCheck(const struct dmrCall *c, bool decrypted)
 {
     uint8_t slots = slotFilter;
     uint8_t cc = ccFilter;
@@ -74,13 +172,41 @@ bool dmrStatus_wanted(const struct dmrCall *c)
         return false;
     if (cc != 0 && c->colourCode != cc - 1)
         return false;
+    if (!wantedTgAllowed(c))
+        return false;
+#ifdef CONFIG_DMR_RX
+    if (state.settings.dmrHideEnc && c->encrypted && !decrypted)
+        return false;
+#else
+    (void)decrypted;
+#endif
     return true;
+}
+
+bool dmrStatus_wanted(const struct dmrCall *c)
+{
+    uint8_t si = (c->slot <= 2u) ? c->slot : 0u;
+    return wantedCheck(c, status.slot[si].decrypted);
+}
+
+void dmrStatus_setDecrypted(uint8_t slot, bool decrypted)
+{
+    if (slot > 2u)
+        return;
+    pthread_mutex_lock(&statusMutex);
+    struct dmrStatusCall *s = &status.slot[slot];
+    s->decrypted = decrypted;
+    if (decrypted && !s->active && !stopped[slot] && s->call.encrypted
+        && wantedCheck(&s->call, true))
+        s->active = true;
+    pthread_mutex_unlock(&statusMutex);
 }
 
 /** Add a call that ended to the recent ones, newest first */
 static void addRecent(const struct dmrStatusCall *c)
 {
     struct dmrStatusCall e = *c;
+    uint8_t si = (c->call.slot <= 2u) ? c->call.slot : 0u;
 
     e.active = false;
     /* The same call again (talk and pause) replaces its entry */
@@ -90,6 +216,8 @@ static void addRecent(const struct dmrStatusCall *c)
             && o->group == e.call.group) {
             memmove(&status.recent[i], &status.recent[i + 1],
                     (status.nRecent - i - 1) * sizeof(status.recent[0]));
+            memmove(&recentAlias[i], &recentAlias[i + 1],
+                    (status.nRecent - i - 1) * sizeof(recentAlias[0]));
             status.nRecent--;
             break;
         }
@@ -98,7 +226,10 @@ static void addRecent(const struct dmrStatusCall *c)
         status.nRecent--;
     memmove(&status.recent[1], &status.recent[0],
             status.nRecent * sizeof(status.recent[0]));
+    memmove(&recentAlias[1], &recentAlias[0],
+            status.nRecent * sizeof(recentAlias[0]));
     status.recent[0] = e;
+    memcpy(recentAlias[0], slotAlias[si], DMR_ALIAS_LEN);
     status.nRecent++;
     status.recentStopped = false;
 }
@@ -107,10 +238,17 @@ bool dmrStatus_stopCall(long long now)
 {
     pthread_mutex_lock(&statusMutex);
     int best = -1;
-    for (int i = 0; i < 3; i++) {
-        const struct dmrStatusCall *c = &status.slot[i];
-        if (c->active && (best < 0 || c->start > status.slot[best].start))
-            best = i;
+#ifdef CONFIG_DMR_VOICE
+    uint8_t followed = dmrSpeech_followedSlot();
+    if (followed <= 2u && status.slot[followed].active)
+        best = (int)followed;
+#endif
+    if (best < 0) {
+        for (int i = 0; i < 3; i++) {
+            const struct dmrStatusCall *c = &status.slot[i];
+            if (c->active && (best < 0 || c->start > status.slot[best].start))
+                best = i;
+        }
     }
     if (best >= 0) {
         struct dmrStatusCall *s = &status.slot[best];
@@ -144,12 +282,16 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
 
         case DMR_EV_CALL: {
             const struct dmrCall *c = &ev->u.call.call;
-            struct dmrStatusCall *s = &status.slot[c->slot <= 2 ? c->slot : 0];
+            uint8_t si = (c->slot <= 2u) ? c->slot : 0u;
+            struct dmrStatusCall *s = &status.slot[si];
             status.ccKnown = true;
             status.colourCode = c->colourCode;
-            wanted = dmrStatus_wanted(c);
+            if (ev->u.call.what == DMR_CALL_START) {
+                s->decrypted = false;
+                slotAlias[si][0] = '\0';
+            }
+            wanted = wantedCheck(c, s->decrypted);
             /* Stopped on the keypad: until it ends, or another starts */
-            uint8_t si = (c->slot <= 2) ? c->slot : 0;
             if (stopped[si]) {
                 if (ev->u.call.what == DMR_CALL_START) {
                     stopped[si] = false;
@@ -161,7 +303,19 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
                 }
             }
             if (!wanted) {
-                /* Hidden: forget it if it was shown before the filter */
+                /*
+                 * Hidden: keep metadata if suppressed only by dmrHideEnc so
+                 * dmrStatus_setDecrypted(slot, true) can reveal a decrypted
+                 * call once its PI header and channel key match.
+                 */
+                if (ev->u.call.what == DMR_CALL_END) {
+                    s->decrypted = false;
+                } else if (c->encrypted && wantedCheck(c, true)) {
+                    s->call = *c;
+                    if (ev->u.call.what == DMR_CALL_START)
+                        s->start = now;
+                    s->last = now;
+                }
                 s->active = false;
                 break;
             }
@@ -180,12 +334,15 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
                     s->active = true;
                     break;
                 case DMR_CALL_END:
-                    if (!s->active)
+                    if (!s->active) {
+                        s->decrypted = false;
                         break;
+                    }
                     s->call = *c;
                     s->last = now;
                     s->active = false;
                     addRecent(s);
+                    s->decrypted = false;
                     break;
             }
             break;
@@ -197,6 +354,7 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
             uint8_t slots = slotFilter;
             uint8_t cc = ccFilter;
             uint8_t slot = ev->u.voice.slot;
+            uint8_t si = (slot <= 2u) ? slot : 0u;
             uint8_t vcc = ev->u.voice.colourCode;
             if (vcc == 0xff && status.ccKnown)
                 vcc = status.colourCode;
@@ -204,7 +362,10 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
                 wanted = false;
             if (cc != 0 && vcc != 0xff && vcc != cc - 1)
                 wanted = false;
-            if (stopped[(slot <= 2) ? slot : 0])
+            if (stopped[si])
+                wanted = false;
+            if (wanted && status.slot[si].call.ids
+                && !wantedTgAllowed(&status.slot[si].call))
                 wanted = false;
             break;
         }
@@ -216,6 +377,13 @@ bool dmrStatus_onEvent(const struct dmrEvent *ev, long long now)
             status.lastDataType = ev->u.data.dataType;
             status.lastDataSlot = ev->u.data.slot;
             break;
+
+        case DMR_EV_ALIAS: {
+            uint8_t si = (ev->u.alias.slot <= 2u) ? ev->u.alias.slot : 0u;
+            if (stopped[si])
+                wanted = false;
+            break;
+        }
     }
     pthread_mutex_unlock(&statusMutex);
 

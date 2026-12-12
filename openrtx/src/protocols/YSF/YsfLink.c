@@ -56,6 +56,42 @@ static bool updateCallField(char dst[YSF_CALL_MAX], const uint8_t raw[10])
     return true;
 }
 
+static bool updateRadioId(char dst[6], const uint8_t raw[5])
+{
+    char tmp[6];
+    size_t len = 0u;
+
+    for (size_t i = 0u; i < 5u; i++) {
+        uint8_t c = raw[i];
+        if (c == 0x00u)
+            break;
+        if (c >= 0x20u && c <= 0x7Eu)
+            tmp[len++] = (char)c;
+        else
+            tmp[len++] = ' ';
+    }
+
+    while (len > 0u && tmp[len - 1u] == ' ')
+        len--;
+
+    size_t start = 0u;
+    while (start < len && tmp[start] == ' ')
+        start++;
+    len -= start;
+
+    if (len == 0u)
+        return false;
+
+    char parsed[6];
+    memcpy(parsed, tmp + start, len);
+    parsed[len] = '\0';
+    if (strcmp(dst, parsed) == 0)
+        return false;
+
+    memcpy(dst, parsed, len + 1u);
+    return true;
+}
+
 static bool updateCallFromFich(struct ysfCallInfo *call,
                                const struct ysfFich *fich)
 {
@@ -179,6 +215,8 @@ static void handleComm(struct ysfLink *l, const struct ysfFich *fich,
                     updated |= updateCallField(l->call.down, dch10);
                 else if (fich->fn == 3u)
                     updated |= updateCallField(l->call.up, dch10);
+                else if (fich->fn == 5u)
+                    updated |= updateRadioId(l->call.radioId, dch10 + 5u);
             }
 
             if (newlyStarted) {

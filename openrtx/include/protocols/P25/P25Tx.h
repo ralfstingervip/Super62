@@ -9,6 +9,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "core/cps.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -42,6 +43,24 @@ extern "C" {
 static inline uint16_t p25Tx_nac(uint16_t setting)
 {
     return (setting == 0u) ? 0x293u : (uint16_t)((setting - 1u) & 0x0FFFu);
+}
+
+/**
+ * Effective TX NAC: prefer a P25 channel's non-wildcard rxNac ($F7E/$F7F
+ * ignored), else fall back to settings TX NAC (ignoring $F7E/$F7F -> 0x293).
+ */
+static inline uint16_t p25Tx_effectiveNac(const channel_t *ch,
+                                          uint16_t settingNac)
+{
+    if (ch != NULL && ch->mode == OPMODE_P25 && ch->p25.rxNac != 0u) {
+        uint16_t chNac = (uint16_t)((ch->p25.rxNac - 1u) & 0x0FFFu);
+        if (chNac != 0xF7Eu && chNac != 0xF7Fu)
+            return chNac;
+    }
+    uint16_t nac = p25Tx_nac(settingNac);
+    if (nac == 0xF7Eu || nac == 0xF7Fu)
+        return 0x293u;
+    return nac;
 }
 
 /** TX talkgroup from setting (0 -> default 10, Pi-Star parrot) */

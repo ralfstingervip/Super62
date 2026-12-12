@@ -260,10 +260,12 @@ static void recordNeighbor(struct p25Trunk *t, uint16_t sysId, uint8_t rfssId,
 {
     uint32_t hz = 0u;
     bool tdma = false;
-    if (p25Trunk_chanToFreq(t, ch, &hz, &tdma) && !tdma)
-        addCcCandidate(t, hz);
-    else
+    if (p25Trunk_chanToFreq(t, ch, &hz, &tdma) && !tdma) {
+        if (t->sysId == 0u || sysId == t->sysId)
+            addCcCandidate(t, hz);
+    } else {
         hz = 0u;
+    }
 
     int slot = -1;
     for (uint8_t i = 0; i < P25_TRUNK_MAX_NEIGHBORS; i++) {
@@ -302,7 +304,8 @@ static void resolvePendingNeighbors(struct p25Trunk *t, uint8_t idenId)
         bool tdma = false;
         if (p25Trunk_chanToFreq(t, n->ch, &hz, &tdma) && !tdma) {
             n->ccHz = hz;
-            addCcCandidate(t, hz);
+            if (t->sysId == 0u || n->sysId == t->sysId)
+                addCcCandidate(t, hz);
         }
     }
 }
@@ -399,6 +402,23 @@ static bool checkAllowTg(const struct p25Trunk *t, uint16_t tgid,
     return matched;
 }
 
+static void recordMiss(struct p25Trunk *t, enum p25MissReason reason,
+                       bool isGroup, bool encrypted, bool emergency,
+                       uint16_t ch, uint16_t tgid, uint32_t dst, uint32_t src,
+                       uint32_t freqHz, long long nowMs)
+{
+    t->lastMiss.reason = reason;
+    t->lastMiss.isGroup = isGroup;
+    t->lastMiss.encrypted = encrypted;
+    t->lastMiss.emergency = emergency;
+    t->lastMiss.ch = ch;
+    t->lastMiss.tgid = tgid;
+    t->lastMiss.dst = dst;
+    t->lastMiss.src = src;
+    t->lastMiss.freqHz = freqHz;
+    t->lastMiss.tickMs = nowMs;
+}
+
 static bool evalGrantCandidate(struct p25Trunk *t, bool isGroup, uint16_t ch,
                                uint16_t tgid, uint32_t dst, uint32_t src,
                                uint8_t opts, long long nowMs,
@@ -406,49 +426,78 @@ static bool evalGrantCandidate(struct p25Trunk *t, bool isGroup, uint16_t ch,
 {
     memset(out, 0, sizeof(*out));
 
-    uint32_t freqHz = 0u;
-    bool tdma = false;
-    if (!p25Trunk_chanToFreq(t, ch, &freqHz, &tdma) || tdma)
-        return false;
-    if (sameHz(freqHz, t->ccHz))
-        return false;
-
     uint32_t id = isGroup ? (uint32_t)tgid : dst;
     if (id == 0u)
+        return false;
+
+    bool emergency = (opts & SVC_OPT_EMERGENCY) != 0u;
+    bool encrypted = (opts & SVC_OPT_ENCRYPTED) != 0u;
+
+    uint32_t freqHz = 0u;
+    bool tdma = false;
+    enum p25MissReason miss = p25Trunk_resolveChan(t, ch, &freqHz, &tdma);
+    if (miss != P25_MISS_NONE) {
+        recordMiss(t, miss, isGroup, encrypted, emergency, ch, tgid, dst, src,
+                   freqHz, nowMs);
+        return false;
+    }
+    if (sameHz(freqHz, t->ccHz))
         return false;
 
     /* Always refresh temp-skip cooldown on matching CC grant updates */
     if (skipCheckAndRefresh(t, isGroup, id, nowMs))
         return false;
 
-    if (!t->followEnabled)
+    if (!t->followEnabled) {
+        recordMiss(t, P25_MISS_NOFOLLOW, isGroup, encrypted, emergency, ch,
+                   tgid, dst, src, freqHz, nowMs);
         return false;
+    }
 
-    bool emergency = (opts & SVC_OPT_EMERGENCY) != 0u;
-    bool encrypted = (opts & SVC_OPT_ENCRYPTED) != 0u;
     uint8_t prio = 0u;
+    bool emgBypass = t->emergAny && emergency;
 
     if (!isGroup) {
-        /* Skip unit-to-unit grants when TG hold or allow-list is active */
-        if (t->heldTg != 0u || t->allowTg != NULL)
+        if (!t->followUu && !emgBypass) {
+            recordMiss(t, P25_MISS_FILTER, isGroup, encrypted, emergency, ch,
+                       tgid, dst, src, freqHz, nowMs);
             return false;
+        }
+        /* Skip unit-to-unit grants when TG hold or allow-list is active */
+        if (!emgBypass && (t->heldTg != 0u || t->allowTg != NULL)) {
+            recordMiss(t, P25_MISS_FILTER, isGroup, encrypted, emergency, ch,
+                       tgid, dst, src, freqHz, nowMs);
+            return false;
+        }
     } else {
         /* Explicit block always overrides wildcard and allow-list */
-        if (t->blockTg != NULL && t->blockTg(tgid, t->filterCtx))
+        if (t->blockTg != NULL && t->blockTg(tgid, t->filterCtx)) {
+            recordMiss(t, P25_MISS_FILTER, isGroup, encrypted, emergency, ch,
+                       tgid, dst, src, freqHz, nowMs);
             return false;
+        }
 
         /* TG hold filter (matches held TG or its active patch) */
-        if (t->heldTg != 0u && !patchMatchesTg(t, tgid, t->heldTg, nowMs))
+        if (t->heldTg != 0u && !emgBypass
+            && !patchMatchesTg(t, tgid, t->heldTg, nowMs)) {
+            recordMiss(t, P25_MISS_FILTER, isGroup, encrypted, emergency, ch,
+                       tgid, dst, src, freqHz, nowMs);
             return false;
+        }
 
         /* Allow-list / wildcard check */
-        if (!checkAllowTg(t, tgid, &prio, nowMs))
+        if (!checkAllowTg(t, tgid, &prio, nowMs) && !emgBypass) {
+            recordMiss(t, P25_MISS_FILTER, isGroup, encrypted, emergency, ch,
+                       tgid, dst, src, freqHz, nowMs);
             return false;
+        }
     }
 
     /* Pre-filter encrypted grants on CC when !showEnc */
     if (!t->showEnc && encrypted) {
         t->encGrantsSkipped++;
+        recordMiss(t, P25_MISS_ENC, isGroup, encrypted, emergency, ch, tgid,
+                   dst, src, freqHz, nowMs);
         skipAdd(t, isGroup, id, P25_TRUNK_ENC_SKIP_MS, nowMs);
         return false;
     }
@@ -501,13 +550,13 @@ static struct p25TrunkAction followGrant(struct p25Trunk *t,
 static struct p25TrunkAction returnToCc(struct p25Trunk *t, long long nowMs,
                                         bool armHang, const char *reason)
 {
-    if (armHang && t->activeGrant.valid) {
+    if (armHang && t->activeGrant.valid && t->hangMs > 0u) {
         t->lastCallIsGroup = t->activeGrant.isGroup;
         t->lastCallId = t->activeGrant.isGroup ? (uint32_t)t->activeGrant.tgid :
                                                  t->activeGrant.dst;
         t->lastCallPrio = t->activeGrant.prio;
         t->hangActive = true;
-        t->hangUntilMs = nowMs + P25_TRUNK_HANG_MS;
+        t->hangUntilMs = nowMs + (long long)t->hangMs;
     } else {
         t->hangActive = false;
         t->hangUntilMs = 0;
@@ -518,6 +567,7 @@ static struct p25TrunkAction returnToCc(struct p25Trunk *t, long long nowMs,
     t->state = P25_TRUNK_CC_RETURN;
     t->stateSinceMs = nowMs;
     t->lastTsbkMs = nowMs;
+    t->lowQualSinceMs = -1;
 
     uint32_t target = (t->ccHz != 0u) ? t->ccHz : t->homeHz;
     return makeAction(target, false, true, reason);
@@ -535,6 +585,7 @@ static bool enterCcLock(struct p25Trunk *t, long long nowMs)
     if (t->state != P25_TRUNK_CC_LOCK) {
         t->state = P25_TRUNK_CC_LOCK;
         t->stateSinceMs = nowMs;
+        t->lowQualSinceMs = -1;
     }
     t->trunked = true;
     t->ccLocked = true;
@@ -567,6 +618,10 @@ void p25Trunk_init(struct p25Trunk *t, uint32_t homeHz)
 
     t->followEnabled = true;
     t->showEnc = false;
+    t->hangMs = P25_TRUNK_HANG_MS;
+    t->emergAny = false;
+    t->followUu = true;
+    t->lowQualSinceMs = -1;
     t->state = P25_TRUNK_CONV;
     t->homeHz = homeHz;
     t->ccHz = homeHz;
@@ -647,6 +702,16 @@ void p25Trunk_setOptions(struct p25Trunk *t, bool followEnabled, bool showEnc)
     t->showEnc = showEnc;
 }
 
+void p25Trunk_setTuning(struct p25Trunk *t, uint32_t hangMs, bool emergAny,
+                        bool followUu)
+{
+    if (t == NULL)
+        return;
+    t->hangMs = hangMs;
+    t->emergAny = emergAny;
+    t->followUu = followUu;
+}
+
 void p25Trunk_setHoldTg(struct p25Trunk *t, uint16_t tgid)
 {
     if (t == NULL)
@@ -654,23 +719,22 @@ void p25Trunk_setHoldTg(struct p25Trunk *t, uint16_t tgid)
     t->heldTg = tgid;
 }
 
-bool p25Trunk_chanToFreq(const struct p25Trunk *t, uint16_t ch, uint32_t *outHz,
-                         bool *outTdma)
+enum p25MissReason p25Trunk_resolveChan(const struct p25Trunk *t, uint16_t ch,
+                                        uint32_t *outHz, bool *outTdma)
 {
+    if (outHz != NULL)
+        *outHz = 0u;
+    if (outTdma != NULL)
+        *outTdma = false;
     if (t == NULL)
-        return false;
+        return P25_MISS_NOIDEN;
 
     uint8_t id = (uint8_t)((ch >> 12) & 0x0Fu);
     uint16_t num = (uint16_t)(ch & 0x0FFFu);
     const struct p25IdenEntry *e = &t->iden[id];
 
-    if (!e->valid) {
-        if (outHz != NULL)
-            *outHz = 0u;
-        if (outTdma != NULL)
-            *outTdma = false;
-        return false;
-    }
+    if (!e->valid)
+        return P25_MISS_NOIDEN;
 
     bool tdma = (e->tdmaSlots > 1u);
     uint32_t slot = tdma ? (uint32_t)(num / e->tdmaSlots) : (uint32_t)num;
@@ -678,16 +742,32 @@ bool p25Trunk_chanToFreq(const struct p25Trunk *t, uint16_t ch, uint32_t *outHz,
 
     if (outTdma != NULL)
         *outTdma = tdma;
-
-    if (hz > (uint64_t)UINT32_MAX || !inBands64(t, hz)) {
-        if (outHz != NULL)
-            *outHz = 0u;
-        return false;
-    }
-
-    if (outHz != NULL)
+    if (outHz != NULL && hz <= (uint64_t)UINT32_MAX)
         *outHz = (uint32_t)hz;
-    return true;
+
+    if (hz > (uint64_t)UINT32_MAX || !inBands64(t, hz))
+        return P25_MISS_BAND;
+    if (tdma)
+        return P25_MISS_TDMA;
+    return P25_MISS_NONE;
+}
+
+bool p25Trunk_chanToFreq(const struct p25Trunk *t, uint16_t ch, uint32_t *outHz,
+                         bool *outTdma)
+{
+    uint32_t hz = 0u;
+    bool tdma = false;
+    enum p25MissReason r = p25Trunk_resolveChan(t, ch, &hz, &tdma);
+    if (outTdma != NULL)
+        *outTdma = tdma;
+    if (r == P25_MISS_NONE || r == P25_MISS_TDMA) {
+        if (outHz != NULL)
+            *outHz = hz;
+        return true;
+    }
+    if (outHz != NULL)
+        *outHz = 0u;
+    return false;
 }
 
 struct p25TrunkAction p25Trunk_onTsbk(struct p25Trunk *t,
@@ -1020,6 +1100,38 @@ struct p25TrunkAction p25Trunk_onManualSkip(struct p25Trunk *t,
     return returnToCc(t, nowMs, false, "manual skip");
 }
 
+bool p25Trunk_tgMatchesGrant(const struct p25Trunk *t, uint16_t tgid,
+                             long long nowMs)
+{
+    if (t == NULL || !t->activeGrant.valid || !t->activeGrant.isGroup
+        || tgid == 0u)
+        return true;
+    return patchMatchesTg(t, t->activeGrant.tgid, tgid, nowMs);
+}
+
+struct p25TrunkAction p25Trunk_onVoiceMismatch(struct p25Trunk *t,
+                                               long long nowMs)
+{
+    if (t == NULL)
+        return noAction();
+    if (t->state != P25_TRUNK_VC_ACQUIRE && t->state != P25_TRUNK_VC_ACTIVE)
+        return noAction();
+    return returnToCc(t, nowMs, false, "vc tg mismatch");
+}
+
+uint16_t p25Trunk_patchMember(const struct p25Trunk *t, uint16_t sg,
+                              long long nowMs)
+{
+    if (t == NULL || sg == 0u)
+        return 0u;
+    for (uint8_t i = 0; i < P25_TRUNK_MAX_PATCHES; i++) {
+        const struct p25PatchEntry *p = &t->patches[i];
+        if (p->valid && nowMs < p->expiresAt && p->supergroup == sg)
+            return p->member;
+    }
+    return 0u;
+}
+
 void p25Trunk_ccReturned(struct p25Trunk *t, long long nowMs)
 {
     if (t == NULL)
@@ -1029,6 +1141,7 @@ void p25Trunk_ccReturned(struct p25Trunk *t, long long nowMs)
         t->state = P25_TRUNK_CC_LOCK;
         t->stateSinceMs = nowMs;
         t->lastTsbkMs = nowMs;
+        t->lowQualSinceMs = -1;
     }
 }
 
@@ -1070,6 +1183,7 @@ struct p25TrunkAction p25Trunk_tick(struct p25Trunk *t, long long nowMs)
             t->ccQualityPct = p25Trunk_ccQuality(t, nowMs);
             if (t->hasTsbk && nowMs - t->lastTsbkMs >= P25_TRUNK_CC_LOST_MS) {
                 t->ccLocked = false;
+                t->lowQualSinceMs = -1;
                 if (t->nCcs > 1u) {
                     t->state = P25_TRUNK_CC_HUNT;
                     t->ccIdx = (uint8_t)((t->ccIdx + 1u) % t->nCcs);
@@ -1077,6 +1191,21 @@ struct p25TrunkAction p25Trunk_tick(struct p25Trunk *t, long long nowMs)
                     t->stateSinceMs = nowMs;
                     return makeAction(t->ccHz, false, true, "cc lost");
                 }
+            } else if (t->nCcs > 1u && t->hasTsbk
+                       && t->ccQualityPct < P25_TRUNK_LOW_QUAL_PCT) {
+                if (t->lowQualSinceMs < 0) {
+                    t->lowQualSinceMs = nowMs;
+                } else if (nowMs - t->lowQualSinceMs >= P25_TRUNK_LOW_QUAL_MS) {
+                    t->lowQualSinceMs = -1;
+                    t->ccLocked = false;
+                    t->state = P25_TRUNK_CC_HUNT;
+                    t->ccIdx = (uint8_t)((t->ccIdx + 1u) % t->nCcs);
+                    t->ccHz = t->ccList[t->ccIdx];
+                    t->stateSinceMs = nowMs;
+                    return makeAction(t->ccHz, false, true, "cc low quality");
+                }
+            } else {
+                t->lowQualSinceMs = -1;
             }
             break;
 

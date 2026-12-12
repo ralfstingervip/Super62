@@ -41,6 +41,7 @@
 #include "protocols/DMR/DmrStatus.h"
 #include "core/state.h"
 #include "core/replay.h"
+#include "rtx/rtx.h"
 #ifdef CONFIG_CHLIST
 #include "core/chlist.h"
 #endif
@@ -269,6 +270,50 @@ static uint32_t rxHz;
 static bool privacyLogged[3];
 /* An emergency call's alarm sounded, for each timeslot */
 static bool emergencyAlerted[3];
+/* Incoming private call alert sounded, for each timeslot */
+static bool privAlerted[3];
+
+/* Private-call reply window (DMR-11): 10 s after receiving a private call */
+#define PRIV_REPLY_MS 10000LL
+static uint32_t privRxSrc;
+static long long privRxTick;
+
+/* Repeater/BS frequency ring (DMR-01): 4 entries, 10 min TTL, persists across reset */
+#define BS_RING_SIZE 4u
+#define BS_TTL_MS    (10LL * 60LL * 1000LL)
+static struct {
+    uint32_t freq;
+    long long tick;
+} bsRing[BS_RING_SIZE];
+static unsigned bsRingNext;
+
+static void bsRecord(uint32_t hz, long long now)
+{
+    if (hz == 0u)
+        return;
+    for (unsigned i = 0; i < BS_RING_SIZE; i++) {
+        if (bsRing[i].freq == hz) {
+            bsRing[i].tick = now;
+            return;
+        }
+    }
+    bsRing[bsRingNext].freq = hz;
+    bsRing[bsRingNext].tick = now;
+    bsRingNext = (bsRingNext + 1u) % BS_RING_SIZE;
+}
+
+#ifdef CONFIG_DMR_TX
+static bool bsActive(uint32_t hz, long long now)
+{
+    if (hz == 0u)
+        return false;
+    for (unsigned i = 0; i < BS_RING_SIZE; i++) {
+        if (bsRing[i].freq == hz && (now - bsRing[i].tick) < BS_TTL_MS)
+            return true;
+    }
+    return false;
+}
+#endif
 
 /**
  * A call started or was named: what it is, for the call history, and the
@@ -299,6 +344,18 @@ static void callSeen(const struct dmrEvent *ev)
         DLOG("dmr TS%u emergency call from %lu", c->slot,
              (unsigned long)c->src);
         dmrSpeech_alert();
+    }
+
+    uint32_t myId = state.settings.dmrTxId;
+    if (c->ids && !c->group && myId != 0u && c->dst == myId) {
+        privRxSrc = c->src;
+        privRxTick = getTick();
+        if (!privAlerted[c->slot]) {
+            privAlerted[c->slot] = true;
+            DLOG("dmr TS%u private call from %lu", c->slot,
+                 (unsigned long)c->src);
+            dmrSpeech_beep();
+        }
     }
 }
 
@@ -333,6 +390,8 @@ static void onEvent(void *user, const struct dmrEvent *ev)
     switch (ev->type) {
         case DMR_EV_LOCK:
             if (ev->u.lock.locked) {
+                if (ev->u.lock.sync == DMR_SYNC_BS)
+                    bsRecord(rxHz, getTick());
                 DLOG("dmr lock: %s", syncName(ev->u.lock.sync));
             } else {
                 /* With the signal level: a strong one means the signal was
@@ -353,6 +412,7 @@ static void onEvent(void *user, const struct dmrEvent *ev)
                 && ev->u.call.call.slot <= 2) {
                 privacyLogged[ev->u.call.call.slot] = false;
                 emergencyAlerted[ev->u.call.call.slot] = false;
+                privAlerted[ev->u.call.call.slot] = false;
             }
             if (wanted)
                 logCall(ev);
@@ -372,18 +432,27 @@ static void onEvent(void *user, const struct dmrEvent *ev)
              * header */
             uint8_t key[DMR_CRYPT_KEY_BYTES], keyId;
             bool keyed = channelKey(rxHz, key, &keyId);
-            logPrivacy(ev, keyed);
+            bool keyMatch = keyed && (keyId == 0u || ev->u.voice.keyId == keyId);
+            logPrivacy(ev, keyMatch);
             if (ev->u.voice.miKnown && (ev->u.voice.alg & 0x07) == 0x01
-                && keyed)
+                && keyMatch) {
+                dmrStatus_setDecrypted(ev->u.voice.slot, true);
                 dmrSpeech_burstCrypt(ev->u.voice.slot, ev->u.voice.bits,
                                      ev->u.voice.soft, key, ev->u.voice.mi,
                                      ev->u.voice.pos);
+            }
             break;
         }
         case DMR_EV_DATA:
             if (ev->u.data.dataType == DMR_DT_CSBK && ev->u.data.crcOk)
                 DLOG("dmr TS%u CC%u CSBK opcode %u", ev->u.data.slot,
                      ev->u.data.colourCode, ev->u.data.csbko);
+            break;
+        case DMR_EV_ALIAS:
+            if (wanted) {
+                dmrStatus_setAlias(ev->u.alias.slot, ev->u.alias.text);
+                DLOG("dmr TS%u alias: %s", ev->u.alias.slot, ev->u.alias.text);
+            }
             break;
     }
 }
@@ -407,6 +476,7 @@ OpMode_DMR::~OpMode_DMR()
 void OpMode_DMR::reset()
 {
     settle = SETTLE_SAMPLES;
+    privRxSrc = 0u;
     dmrLink_reset(&receiver);
     dmrStatus_reset(freq);
 #ifdef CONFIG_TETRA_LOG
@@ -584,13 +654,118 @@ void dmrTxVoxOff(void)
 }
 #endif
 
+/** Play a short low error bonk on the speaker when TX is refused */
+void dmrTxBonk(void)
+{
+    static const int16_t sine16[16] = {
+        0, 3444, 6364, 8315, 9000, 8315, 6364, 3444,
+        0, -3444, -6364, -8315, -9000, -8315, -6364, -3444
+    };
+    static stream_sample_t buf[2 * 240]; /* Two halves of 30 ms at 8 kHz */
+    const size_t half = sizeof(buf) / sizeof(buf[0]) / 2;
+    const size_t total = 800; /* 100 ms at 8 kHz */
+    const uint32_t inc = (uint32_t)(((uint64_t)320u << 32) / 8000u);
+
+    pathId path = audioPath_request(SOURCE_MCU, SINK_SPK, PRIO_PROMPT);
+    if (audioPath_getStatus(path) != PATH_OPEN) {
+        audioPath_release(path);
+        return;
+    }
+    memset(buf, 0, sizeof(buf));
+    streamId stream = audioStream_start(path, buf, 2 * half, 8000,
+                                        STREAM_OUTPUT | BUF_CIRC_DOUBLE);
+    if (stream < 0) {
+        audioPath_release(path);
+        return;
+    }
+    outputStream_sync(stream, false);
+    uint32_t phase = 0;
+    for (size_t pos = 0; pos < total + 2 * half; pos += half) {
+        stream_sample_t *out = outputStream_getIdleBuffer(stream);
+        if (out == NULL)
+            break;
+        for (size_t i = 0; i < half; i++) {
+            if (pos + i < total) {
+                out[i] = sine16[phase >> 28];
+                phase += inc;
+            } else {
+                out[i] = 0;
+            }
+        }
+        outputStream_sync(stream, true);
+    }
+    audioStream_stop(stream);
+    audioPath_release(path);
+}
+
+/** Effective TX colour code: channel CC, RX-follow CC, or Settings CC */
+static uint8_t effectiveTxCc(const struct dmrStatus *st)
+{
+    if (state.channel.mode == OPMODE_DMR
+        && (state.channel.dmr.txFlags & DMR_CH_CC_SET) != 0u)
+        return state.channel.dmr.txColorCode & 0x0fu;
+    if (state.settings.dmrTxCcFollowRx && st != NULL && st->ccKnown)
+        return st->colourCode & 0x0fu;
+    return dmrTx_colourCode(state.settings.dmrTxCc);
+}
+
 /** @return true if PTT or VOX asks for a transmission allowed here */
 static bool txWanted(const rtxStatus_t *rtx)
 {
     bool keyed = txKeyed(rtx);
     if (!keyed)
         txFailed = false;
-    return keyed && !txFailed && !rtx->txDisable;
+    if (!keyed || txFailed)
+        return false;
+
+    if (rtx->txDisable != 0u) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_RX_ONLY);
+        dmrTxBonk();
+        return false;
+    }
+
+    /* DMR-01: simplex-only guard against repeaters / split frequencies */
+    long long now = getTick();
+    if (rtx->rxFrequency != rtx->txFrequency
+        || bsActive(rtx->rxFrequency, now)
+        || bsActive(rtx->txFrequency, now)) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_REPEATER);
+        dmrTxBonk();
+        return false;
+    }
+
+#ifndef C62_BENCH_TX_DEFAULTS
+    /* DMR-05: require a configured DMR radio ID */
+    if (state.settings.dmrTxId == 0u) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_NO_ID);
+        dmrTxBonk();
+        return false;
+    }
+#endif
+
+    /* DMR-06: admit criteria (1 = channel free, 2 = colour code free) */
+    uint8_t admit = state.settings.dmrAdmit;
+    if (admit == 1u && receiver.locked) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_BUSY);
+        dmrTxBonk();
+        return false;
+    }
+    if (admit == 2u && receiver.locked) {
+        struct dmrStatus st;
+        dmr_getStatus(&st);
+        if (!st.ccKnown || st.colourCode == effectiveTxCc(&st)) {
+            txFailed = true;
+            rtx_setTxRefuse(TX_REFUSE_BUSY);
+            dmrTxBonk();
+            return false;
+        }
+    }
+
+    return true;
 }
 
 #ifdef CONFIG_ROGER_BEEP
@@ -654,10 +829,26 @@ static bool txBegin(const rtxStatus_t *rtx)
 #endif
     dmrMod_init(&txMod, outer);
 
-    txCall.group = true;
-    txCall.dst = dmrTx_talkgroup(state.settings.dmrTxTg);
+    struct dmrStatus st;
+    dmr_getStatus(&st);
+    long long now = getTick();
+    bool chDmr = (state.channel.mode == OPMODE_DMR);
+    uint32_t chTg = chDmr ? state.channel.dmr.txTg : 0u;
+    uint8_t chFlags = chDmr ? state.channel.dmr.txFlags : 0u;
+
+    if (privRxSrc != 0u && (now - privRxTick) < PRIV_REPLY_MS) {
+        txCall.group = false;
+        txCall.dst = privRxSrc;
+    } else if (chTg != 0u) {
+        txCall.dst = chTg;
+        txCall.group = ((chFlags & DMR_CH_PRIVATE) == 0u);
+    } else {
+        txCall.dst = dmrTx_talkgroup(state.settings.dmrTxTg);
+        txCall.group = !state.settings.dmrTxPrivate
+                    && ((chFlags & DMR_CH_PRIVATE) == 0u);
+    }
     txCall.src = dmrTx_radioId(state.settings.dmrTxId);
-    txCc = dmrTx_colourCode(state.settings.dmrTxCc);
+    txCc = effectiveTxCc(&st);
     /* A channel with a key: encrypted, from a new MI, never 0 */
     txEncrypted = channelKey(rtx->txFrequency, txKey, &txKeyId);
     txCall.privacy = txEncrypted;

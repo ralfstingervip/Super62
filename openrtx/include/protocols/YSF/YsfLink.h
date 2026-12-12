@@ -53,6 +53,7 @@ struct ysfCallInfo {
     char    dst[YSF_CALL_MAX];
     char    down[YSF_CALL_MAX];
     char    up[YSF_CALL_MAX];
+    char    radioId[6];
     uint8_t dt;
     uint8_t cm;
     uint8_t mr;

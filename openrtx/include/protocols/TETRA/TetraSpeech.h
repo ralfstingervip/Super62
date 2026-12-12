@@ -71,6 +71,11 @@ void tetraSpeech_alert(void);
 bool tetraSpeech_playing(void);
 
 /**
+ * @return true if the speech playback thread failed to start.
+ */
+bool tetraSpeech_failed(void);
+
+/**
  * Speech statistics since boot, for test and remote control.
  *
  * @param frames: speech frames decoded (two per traffic slot).

@@ -16,6 +16,7 @@
 #include "hwconfig.h"
 #include "core/replay.h"
 #include "core/state.h"
+#include "core/utils.h"
 #include "interfaces/audio.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
@@ -318,7 +319,14 @@ static bool txWanted(const rtxStatus_t *rtx)
     bool keyed = txKeyed(rtx);
     if (!keyed)
         txFailed = false;
-    return keyed && !txFailed && !rtx->txDisable;
+    if (!keyed || txFailed || rtx->txDisable)
+        return false;
+    if (!callsign_isSet(state.settings.callsign)) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_NO_CALL);
+        return false;
+    }
+    return true;
 }
 
 static bool txBegin(const rtxStatus_t *rtx)
@@ -339,7 +347,7 @@ static bool txBegin(const rtxStatus_t *rtx)
     memset(txCall.down, ' ', 10u);
     memset(txCall.up, ' ', 10u);
     ysfTx_radioId(state.settings.ysfRadioId, txCall.radioId);
-    txCall.dgId = ysfTx_dgId(state.settings.ysfTxDgId);
+    txCall.dgId = ysfTx_effectiveDgId(&state.channel, &state.settings);
 
     txHalf = 0u;
     txSeq = 0u;

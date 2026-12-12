@@ -16,6 +16,7 @@
 #include "hwconfig.h"
 #include "core/replay.h"
 #include "core/state.h"
+#include "core/utils.h"
 #include "interfaces/audio.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
@@ -291,6 +292,10 @@ static unsigned txBitHead;
 static unsigned txBitCount;
 static uint32_t txVoice;  /* Voice frames built in this call */
 static uint32_t txSilent; /* Voice frames sent with silence */
+static uint32_t txBitsSent; /* Bits synced to audio output */
+static bool txHeaderSent; /* Full radio header transmitted */
+static bool txOneShotActive; /* One-shot UR override used for this TX */
+static bool txUrCommand;  /* UR ended in a col-8 command (U/I/E/L) */
 static bool txFinishing;  /* Key released: draining speech + roger beep */
 static bool txEnding;     /* Ready to enqueue EOT */
 static bool txEotQueued;  /* EOT and tail flush already queued */
@@ -358,7 +363,63 @@ static bool txWanted(const rtxStatus_t *rtx)
     bool keyed = txKeyed(rtx);
     if (!keyed)
         txFailed = false;
-    return keyed && !txFailed && !rtx->txDisable;
+    if (!keyed || txFailed || rtx->txDisable)
+        return false;
+    if (!callsign_isSet(state.settings.callsign)) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_NO_CALL);
+        return false;
+    }
+    return true;
+}
+
+static bool deriveRptFromChannelName(const char *name, char rpt1Out[9])
+{
+    if (name == NULL || rpt1Out == NULL)
+        return false;
+
+    while (*name == ' ')
+        name++;
+    size_t len = strlen(name);
+    while (len > 0u && name[len - 1u] == ' ')
+        len--;
+    if (len < 5u || len > 8u)
+        return false;
+
+    char mod = name[len - 1u];
+    if (mod >= 'a' && mod <= 'z')
+        mod = (char)(mod - 'a' + 'A');
+    if (mod != 'A' && mod != 'B' && mod != 'C' && mod != 'D')
+        return false;
+    if (name[len - 2u] != ' ')
+        return false;
+
+    size_t baseLen = len - 2u;
+    while (baseLen > 0u && name[baseLen - 1u] == ' ')
+        baseLen--;
+    if (baseLen < 3u || baseLen > 6u)
+        return false;
+
+    bool hasDigit = false;
+    char base[7];
+    for (size_t i = 0u; i < baseLen; i++) {
+        char c = name[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        if (c >= '0' && c <= '9')
+            hasDigit = true;
+        else if (c < 'A' || c > 'Z')
+            return false;
+        base[i] = c;
+    }
+    if (!hasDigit)
+        return false;
+
+    memset(rpt1Out, ' ', 8u);
+    memcpy(rpt1Out, base, baseLen);
+    rpt1Out[7] = mod;
+    rpt1Out[8] = '\0';
+    return true;
 }
 
 static bool txBegin(const rtxStatus_t *rtx)
@@ -376,17 +437,75 @@ static bool txBegin(const rtxStatus_t *rtx)
     memset(&txCall, 0, sizeof(txCall));
     txCall.flag2 = 0u;
     txCall.flag3 = 0u;
-    dstarTx_callsign8(state.settings.callsign, "N0CALL  ", txCall.my);
-    dstarTx_ext4(NULL, txCall.my2);
-    dstarTx_callsign8(state.settings.dstarTxUr, "CQCQCQ  ", txCall.ur);
-    dstarTx_callsign8(state.settings.dstarTxRpt1, "        ", txCall.rpt1);
-    dstarTx_callsign8(state.settings.dstarTxRpt2, "        ", txCall.rpt2);
+
+    /* Split callsign on '/' into MY (8) and MY2 (4), else MY2 = "" */
+    const char *slash = strchr(state.settings.callsign, '/');
+    if (slash != NULL) {
+        char myBuf[10];
+        size_t n = (size_t)(slash - state.settings.callsign);
+        if (n >= sizeof(myBuf))
+            n = sizeof(myBuf) - 1u;
+        memcpy(myBuf, state.settings.callsign, n);
+        myBuf[n] = '\0';
+        dstarTx_callsign8(myBuf, "N0CALL  ", txCall.my);
+        dstarTx_ext4(slash + 1, txCall.my2);
+    } else {
+        dstarTx_callsign8(state.settings.callsign, "N0CALL  ", txCall.my);
+        dstarTx_ext4("", txCall.my2);
+    }
+
+    /* One-shot UR override takes precedence over settings.dstarTxUr */
+    char urOneShot[9];
+    txOneShotActive = dstarStatus_getOneShotUr(urOneShot);
+    const char *urSrc = txOneShotActive ? urOneShot : state.settings.dstarTxUr;
+    char urNorm[9];
+    if (urSrc != NULL) {
+        const char *p = urSrc;
+        while (*p == ' ')
+            p++;
+        size_t ulen = 0u;
+        while (p[ulen] != '\0' && ulen < 8u)
+            ulen++;
+        while (ulen > 0u && p[ulen - 1u] == ' ')
+            ulen--;
+        if (ulen == 1u) {
+            char cmd = p[0];
+            if (cmd >= 'a' && cmd <= 'z')
+                cmd = (char)(cmd - 'a' + 'A');
+            if (cmd == 'U' || cmd == 'I' || cmd == 'E') {
+                memset(urNorm, ' ', 8u);
+                urNorm[7] = cmd;
+                urNorm[8] = '\0';
+                urSrc = urNorm;
+            }
+        }
+    }
+    dstarTx_callsign8(urSrc, "CQCQCQ  ", txCall.ur);
+    txUrCommand = (txCall.ur[7] == 'U' || txCall.ur[7] == 'I'
+                   || txCall.ur[7] == 'E' || txCall.ur[7] == 'L');
+
+    /* Format RPT1 (or derive from channel name "<CALL> <A-D>" if empty) */
+    char rpt1Fmt[9];
+    dstarTx_formatRpt(state.settings.dstarTxRpt1, rpt1Fmt);
+    if (rpt1Fmt[0] == '\0')
+        (void)deriveRptFromChannelName(state.channel.name, rpt1Fmt);
+    dstarTx_callsign8(rpt1Fmt, "        ", txCall.rpt1);
+
+    char rpt2Fmt[9];
+    dstarTx_formatRpt(state.settings.dstarTxRpt2, rpt2Fmt);
+    dstarTx_callsign8(rpt2Fmt, "        ", txCall.rpt2);
+
     /* JARL D-STAR §4.2.2.1: Flag 1 bit 6 (0x40) = Repeater Communication */
-    txCall.flag1 = (memcmp(txCall.rpt1, "        ", 8u) != 0
-                    && memcmp(txCall.rpt1, "DIRECT  ", 8u) != 0)
-                       ? 0x40u
-                       : 0x00u;
-    dstarTx_text20(NULL, txCall.text);
+    bool isRpt = (memcmp(txCall.rpt1, "        ", 8u) != 0
+                  && memcmp(txCall.rpt1, "DIRECT  ", 8u) != 0);
+    if (isRpt && memcmp(txCall.rpt2, "        ", 8u) == 0) {
+        memcpy(txCall.rpt2, txCall.rpt1, 7u);
+        txCall.rpt2[7] = 'G';
+    }
+    txCall.flag1 = isRpt ? 0x40u : 0x00u;
+
+    const char *txt = state.settings.M17_meta_text;
+    dstarTx_text20((txt[0] != '\0') ? txt : "Ultra 62 C62", txCall.text);
     dstarTx_buildHeaderBytes(txHdrBytes, &txCall);
 
     txFifoReset();
@@ -394,14 +513,16 @@ static bool txBegin(const rtxStatus_t *rtx)
     size_t nHdr = dstarTx_headerBits(hdrBits, &txCall);
     txFifoPush(hdrBits, nHdr);
 
-    txVoice     = 0u;
-    txSilent    = 0u;
-    txFinishing = false;
-    txEnding    = false;
-    txEotQueued = false;
-    txStart     = getTick();
-    txFreq      = rtx->txFrequency;
-    txActive    = true;
+    txVoice      = 0u;
+    txSilent     = 0u;
+    txBitsSent   = 0u;
+    txHeaderSent = false;
+    txFinishing  = false;
+    txEnding     = false;
+    txEotQueued  = false;
+    txStart      = getTick();
+    txFreq       = rtx->txFrequency;
+    txActive     = true;
 
 #ifdef __ZEPHYR__
     if (!txPrioRaised) {
@@ -453,6 +574,19 @@ static void txEnd(void)
     }
 #endif
     txActive = false;
+
+    if (txHeaderSent) {
+        if (txOneShotActive) {
+            dstarStatus_clearOneShotUr();
+        } else if (txUrCommand) {
+            pthread_mutex_lock(&state_mutex);
+            memcpy(state.settings.dstarTxUr, "CQCQCQ", 7u);
+            pthread_mutex_unlock(&state_mutex);
+        }
+    }
+    txOneShotActive = false;
+    txUrCommand     = false;
+    txHeaderSent    = false;
 
     uint32_t frames = 0u, underruns = 0u, encodeUs = 0u;
     dmrTxVoice_stats(&frames, &underruns, &encodeUs);
@@ -525,6 +659,9 @@ static bool txNext(const rtxStatus_t *rtx)
     dstarMod_bits(&txMod, chunk, DSTAR_TX_VOICE_BITS, txIdle);
     if (!outputStream_sync(txStream, true))
         return false;
+    txBitsSent += DSTAR_TX_VOICE_BITS;
+    if (txBitsSent >= DSTAR_TX_HEADER_BITS)
+        txHeaderSent = true;
     txIdle = outputStream_getIdleBuffer(txStream);
     return true;
 }

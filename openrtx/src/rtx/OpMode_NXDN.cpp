@@ -27,6 +27,7 @@
 #include "drivers/audio/csk6_codec.h"
 #endif
 #include "core/replay.h"
+#include "rtx/rtx.h"
 #include "rtx/OpMode_NXDN.hpp"
 #ifdef CONFIG_NXDN_TX
 #include "core/audio_path.h"
@@ -416,8 +417,63 @@ static bool txWanted(const rtxStatus_t *rtx)
     bool keyed = txKeyed(rtx);
     if (!keyed)
         txFailed = false;
-    return keyed && !txFailed && !rtx->txDisable && !trunk.ccSeen
-        && !trunk.away;
+    if (!keyed || txFailed)
+        return false;
+
+    if (trunk.ccSeen || trunk.away) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_TRUNKED);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+
+    if (rtx->txDisable != 0u) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_RX_ONLY);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+
+#ifndef C62_BENCH_TX_DEFAULTS
+    if (state.settings.nxdnTxId == 0u) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_NO_ID);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+#endif
+
+    uint8_t admit = state.settings.nxdnAdmit;
+    if (admit == 1u && receiver.locked) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_BUSY);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+    if (admit == 2u && receiver.locked) {
+        bool chNxdn = (state.channel.mode == OPMODE_NXDN);
+        uint8_t chRan = chNxdn ? state.channel.nxdn.ran : 0u;
+        uint8_t effRan = (chRan != 0u) ? (uint8_t)((chRan - 1u) & 0x3fu)
+                                       : nxdnTx_ran(state.settings.nxdnTxRan);
+        if (!receiver.ranKnown || receiver.ran == effRan) {
+            txFailed = true;
+            rtx_setTxRefuse(TX_REFUSE_BUSY);
+#ifdef CONFIG_DMR_TX
+            dmrTxBonk();
+#endif
+            return false;
+        }
+    }
+
+    return true;
 }
 
 #ifdef __ZEPHYR__
@@ -438,10 +494,14 @@ static bool txBegin(const rtxStatus_t *rtx)
 #endif
     nxdnMod_init(&txMod, outer);
 
+    bool chNxdn = (state.channel.mode == OPMODE_NXDN);
+    uint16_t chTg = chNxdn ? state.channel.nxdn.txTg : 0u;
+    uint8_t chRan = chNxdn ? state.channel.nxdn.ran : 0u;
     txCall.group = true;
-    txCall.dst = nxdnTx_talkgroup(state.settings.nxdnTxTg);
+    txCall.dst = (chTg != 0u) ? chTg : nxdnTx_talkgroup(state.settings.nxdnTxTg);
     txCall.src = nxdnTx_unitId(state.settings.nxdnTxId);
-    txCall.ran = nxdnTx_ran(state.settings.nxdnTxRan);
+    txCall.ran = (chRan != 0u) ? (uint8_t)((chRan - 1u) & 0x3fu)
+                               : nxdnTx_ran(state.settings.nxdnTxRan);
     txHalf = 0;
     txSeq = 0;
     txVoice = 0;

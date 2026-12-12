@@ -10,6 +10,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "core/cps.h"
+#include "core/settings.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,6 +59,21 @@ struct ysfTxCall {
  * @return DG-ID in 0..99.
  */
 uint8_t ysfTx_dgId(uint8_t setting);
+
+/**
+ * \brief Effective YSF TX DG-ID: per-channel override if set, else global setting.
+ *
+ * @param ch: active channel (may be NULL).
+ * @param s: global settings (may be NULL).
+ * @return DG-ID in 0..99.
+ */
+static inline uint8_t ysfTx_effectiveDgId(const channel_t *ch,
+                                          const settings_t *s)
+{
+    if (ch != NULL && ch->mode == OPMODE_YSF && ch->ysf.txDgId != 0u)
+        return (uint8_t)((ch->ysf.txDgId - 1u) % 100u);
+    return (s != NULL) ? ysfTx_dgId(s->ysfTxDgId) : 0u;
+}
 
 /**
  * \brief Format a callsign setting into a 10-char uppercase space-padded field.

@@ -16,6 +16,7 @@
 #include "hwconfig.h"
 #include "core/replay.h"
 #include "core/state.h"
+#include "rtx/rtx.h"
 #ifdef CONFIG_CHLIST
 #include "core/chlist.h"
 #endif
@@ -177,7 +178,11 @@ static bool nacMatchesFilter(uint16_t nac, bool nacKnown)
 {
     if (activeFilter.nacFilter == 0u || !nacKnown)
         return true;
-    return (nac & 0x0FFFu) == (uint16_t)(activeFilter.nacFilter - 1u);
+    uint16_t want = (uint16_t)(activeFilter.nacFilter - 1u);
+    uint16_t got = nac & 0x0FFFu;
+    if (want == 0xF7Eu || want == 0xF7Fu || got == 0xF7Eu || got == 0xF7Fu)
+        return true;
+    return got == want;
 }
 
 #ifdef CONFIG_TETRA_LOG
@@ -194,8 +199,13 @@ static void logCallEvent(const struct p25Call *c, bool isHdu)
     const char *tgAlias = NULL;
     const char *ridAlias = NULL;
 #ifdef CONFIG_CHLIST
-    if (c->group && c->tgid != 0u)
-        tgAlias = chlist_p25TgName(c->tgid, NULL);
+    if (c->group && c->tgid != 0u) {
+        uint16_t sysId = 0u;
+#ifdef CONFIG_P25_TRUNK
+        sysId = trunk.sysId;
+#endif
+        tgAlias = chlist_p25TgNameSys(c->tgid, sysId, NULL);
+    }
     if (c->src != 0u)
         ridAlias = chlist_p25RidName(c->src);
 #endif
@@ -240,17 +250,41 @@ static void logSiteIfChanged(void)
 #endif
 #endif /* CONFIG_TETRA_LOG */
 
-#if defined(CONFIG_P25_TRUNK) && defined(CONFIG_CHLIST)
+#ifdef CONFIG_P25_TRUNK
+#ifdef CONFIG_CHLIST
 static bool p25AllowCb(uint16_t tgid, uint8_t *prio, void *ctx)
 {
     (void)ctx;
-    return chlist_p25TgAllowed(tgid, prio);
+    return chlist_p25TgAllowedSys(tgid, trunk.sysId, prio);
 }
+#endif
 
 static bool p25BlockCb(uint16_t tgid, void *ctx)
 {
     (void)ctx;
-    return chlist_p25TgBlocked(tgid);
+    if (p25Status_isLockedOut(tgid))
+        return true;
+#ifdef CONFIG_CHLIST
+    return chlist_p25TgBlockedSys(tgid, trunk.sysId);
+#else
+    return false;
+#endif
+}
+
+static void syncTrunkControls(void)
+{
+    p25TrunkAllowFn allowFn = NULL;
+#ifdef CONFIG_CHLIST
+    if (!activeFilter.monitorAll && chlist_p25TgHasAllow())
+        allowFn = p25AllowCb;
+#endif
+    p25Trunk_setFilter(&trunk, allowFn, p25BlockCb, NULL);
+    p25Trunk_setOptions(&trunk, activeFilter.follow, activeFilter.showEnc);
+    static const uint32_t hangTbl[4] = { 1500u, 0u, 3000u, 5000u };
+    uint32_t hangMs = hangTbl[state.settings.p25HangIdx & 3u];
+    p25Trunk_setTuning(&trunk, hangMs, state.settings.p25EmergAny != 0u,
+                       state.settings.p25FollowUu == 0u);
+    p25Trunk_setHoldTg(&trunk, p25Status_heldTg());
 }
 #endif
 
@@ -325,6 +359,19 @@ static void onEvent(const struct p25Event *ev, void *ctx)
 
 #ifdef CONFIG_P25_TRUNK
             if (!isTdulp && p25Trunk_isVoice(&trunk)) {
+                /* P25-06: immediate CC return if VC carries a different TG */
+                if ((ev->type == P25_EV_HDU || ev->type == P25_EV_LC)
+                    && c.ids && c.group && c.tgid != 0u
+                    && trunk.activeGrant.valid && trunk.activeGrant.isGroup
+                    && !p25Trunk_tgMatchesGrant(&trunk, c.tgid, now)) {
+                    p25Speech_drop();
+                    callMuted = true;
+                    struct p25TrunkAction a =
+                        p25Trunk_onVoiceMismatch(&trunk, now);
+                    if (a.retune && !pendingAction.retune)
+                        pendingAction = a;
+                    break;
+                }
                 p25Trunk_onVoice(&trunk, now);
                 if (trunk.activeGrant.valid) {
                     if (!c.ids) {
@@ -477,11 +524,11 @@ static uint8_t txChunk[P25_MOD_CHUNK_DIBITS];
 static unsigned txFifoHead;
 static unsigned txFifoCount;
 static enum p25TxPhase txPhase;
+static long long txStart;
 #ifdef CONFIG_TETRA_LOG
 static unsigned txLdus;
 static unsigned txSilent;
 static unsigned txChunks;
-static long long txStart;
 #endif
 static bool startTx;
 static bool txActive;
@@ -557,6 +604,9 @@ static bool txWanted(const rtxStatus_t *rtx)
     bool keyed = txKeyed(rtx);
     if (!keyed)
         txFailed = false;
+    if (!keyed || txFailed)
+        return false;
+
     bool trunkBusy = trunkSeen || (receiver.tsbkGood > 0u);
     if (state.channel.mode == OPMODE_P25
         && (state.channel.p25.flags & CHLIST_P25_CH_SITE) != 0u)
@@ -570,7 +620,33 @@ static bool txWanted(const rtxStatus_t *rtx)
                 || (chlist_p25SiteCcsForFreq(rtx->txFrequency, NULL, 0u) > 0u)
                 || (chlist_p25SiteCcsForFreq(rtx->rxFrequency, NULL, 0u) > 0u);
 #endif
-    return keyed && !txFailed && !rtx->txDisable && !trunkBusy;
+    if (trunkBusy) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_TRUNKED);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+    if (rtx->txDisable != 0u) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_RX_ONLY);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+#ifndef C62_BENCH_TX_DEFAULTS
+    if (state.settings.p25TxId == 0u && state.settings.dmrTxId == 0u) {
+        txFailed = true;
+        rtx_setTxRefuse(TX_REFUSE_NO_ID);
+#ifdef CONFIG_DMR_TX
+        dmrTxBonk();
+#endif
+        return false;
+    }
+#endif
+    return true;
 }
 
 static void txFillImbe(void)
@@ -612,16 +688,16 @@ static bool txBegin(const rtxStatus_t *rtx)
 #endif
     p25Mod_init(&txMod, outer);
 
-    txCall.nac = p25Tx_nac(state.settings.p25TxNac);
+    txCall.nac = p25Tx_effectiveNac(&state.channel, state.settings.p25TxNac);
     txCall.tg  = p25Tx_talkgroup(state.settings.p25TxTg);
     txCall.src = p25Tx_radioId(state.settings.p25TxId, state.settings.dmrTxId);
 
     txPhase = TX_PHASE_HDU;
+    txStart = getTick();
 #ifdef CONFIG_TETRA_LOG
     txLdus = 0u;
     txSilent = 0u;
     txChunks = 0u;
-    txStart = getTick();
 #endif
     txFinishing = false;
     txActive = true;
@@ -794,6 +870,7 @@ void OpMode_P25::reset()
     p25Link_reset(&receiver);
     p25Status_reset(freq);
 
+    p25Status_setMonitorAll(state.settings.p25MonitorAll != 0u);
     p25Status_getFilter(&activeFilter);
     stopsSeen = p25Status_stops();
 #ifdef CONFIG_P25_TRUNK
@@ -835,12 +912,9 @@ void OpMode_P25::reset()
         if (nSite > 0u)
             p25Trunk_setSiteCcs(&trunk, siteCcs, (uint8_t)nSite);
     }
-    p25Trunk_setFilter(&trunk, chlist_p25TgHasAllow() ? p25AllowCb : NULL,
-                       p25BlockCb, NULL);
 #endif
 
-    p25Trunk_setOptions(&trunk, activeFilter.follow, activeFilter.showEnc);
-    p25Trunk_setHoldTg(&trunk, p25Status_heldTg());
+    syncTrunkControls();
     p25Status_setTrunk(&trunk, getTick());
 #endif
 
@@ -1011,10 +1085,10 @@ void OpMode_P25::applyTrunkRetune(uint32_t hz, bool toVc, bool toCc,
 
 bool OpMode_P25::pollControls(long long now)
 {
+    p25Status_setMonitorAll(state.settings.p25MonitorAll != 0u);
     p25Status_getFilter(&activeFilter);
 #ifdef CONFIG_P25_TRUNK
-    p25Trunk_setOptions(&trunk, activeFilter.follow, activeFilter.showEnc);
-    p25Trunk_setHoldTg(&trunk, p25Status_heldTg());
+    syncTrunkControls();
 #endif
 
     uint32_t stops = p25Status_stops();

@@ -68,7 +68,18 @@ struct dstarTxCall {
 void dstarTx_callsign8(const char *setting, const char *fallback, char out[8]);
 
 /**
- * \brief Format a 4-char MY2 suffix (uppercase, space-padded; default "U62 ").
+ * \brief Format a repeater callsign (RPT1/RPT2) so a trailing "<space><A-Z>"
+ *        module letter lands at column 8 (index 7), e.g. "W1AW B" -> "W1AW   B".
+ *
+ * Empty or all-whitespace input yields an empty string "".
+ *
+ * @param in: input repeater string (may be NULL).
+ * @param out: 9-byte NUL-terminated destination buffer.
+ */
+void dstarTx_formatRpt(const char *in, char out[9]);
+
+/**
+ * \brief Format a 4-char MY2 suffix (uppercase, space-padded; default "    ").
  *
  * @param setting: input suffix string (may be NULL).
  * @param out: 4-byte destination buffer (not NUL-terminated).

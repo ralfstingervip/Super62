@@ -46,29 +46,72 @@ void dstarTx_callsign8(const char *setting, const char *fallback, char out[8])
     }
 }
 
+void dstarTx_formatRpt(const char *in, char out[9])
+{
+    if (out == NULL)
+        return;
+
+    out[0] = '\0';
+    if (in == NULL)
+        return;
+
+    /* Trim leading spaces */
+    while (*in == ' ')
+        in++;
+
+    char tmp[9];
+    size_t len = 0u;
+    while (in[len] != '\0' && len < 8u) {
+        unsigned char c = (unsigned char)in[len];
+        if (c >= 'a' && c <= 'z')
+            c = (unsigned char)(c - 'a' + 'A');
+        tmp[len] = (c >= 0x20u && c <= 0x7Eu) ? (char)c : ' ';
+        len++;
+    }
+    while (len > 0u && tmp[len - 1u] == ' ')
+        len--;
+
+    if (len == 0u)
+        return;
+
+    /* If trimmed input ends with "<space><A-Z>" and len <= 8, pad so module
+     * lands at index 7 */
+    if (len >= 3u && tmp[len - 2u] == ' '
+        && tmp[len - 1u] >= 'A' && tmp[len - 1u] <= 'Z') {
+        char mod = tmp[len - 1u];
+        size_t baseLen = len - 2u;
+        while (baseLen > 0u && tmp[baseLen - 1u] == ' ')
+            baseLen--;
+        if (baseLen > 0u && baseLen <= 7u) {
+            memset(out, ' ', 8u);
+            memcpy(out, tmp, baseLen);
+            out[7] = mod;
+            out[8] = '\0';
+            return;
+        }
+    }
+
+    memset(out, ' ', 8u);
+    memcpy(out, tmp, len);
+    out[8] = '\0';
+}
+
 void dstarTx_ext4(const char *setting, char out[4])
 {
     if (out == NULL)
         return;
 
     memset(out, ' ', 4u);
-    bool hasChar = false;
 
     if (setting != NULL) {
         for (size_t i = 0u; i < 4u && setting[i] != '\0'; i++) {
             unsigned char c = (unsigned char)setting[i];
             if (c >= 'a' && c <= 'z')
                 c = (unsigned char)(c - 'a' + 'A');
-            if (c >= 0x20u && c <= 0x7Eu) {
+            if (c >= 0x20u && c <= 0x7Eu)
                 out[i] = (char)c;
-                if (c != ' ')
-                    hasChar = true;
-            }
         }
     }
-
-    if (!hasChar)
-        memcpy(out, "U62 ", 4u);
 }
 
 void dstarTx_text20(const char *text, char out[20])

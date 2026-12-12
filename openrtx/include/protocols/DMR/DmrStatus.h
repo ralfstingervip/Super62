@@ -8,6 +8,7 @@
 #define OPENRTX_DMR_STATUS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "protocols/DMR/DmrLink.h"
 
@@ -39,6 +40,7 @@ struct dmrStatusCall {
     long long start; /**< Tick the call started */
     long long last;  /**< Tick it was last heard, or ended */
     bool active;     /**< Still on */
+    bool decrypted;  /**< Encrypted call actively decrypted with channel key */
 };
 
 struct dmrStatus {
@@ -125,6 +127,24 @@ bool dmrStatus_wanted(const struct dmrCall *c);
  * @return false if no call was on or shown.
  */
 bool dmrStatus_stopCall(long long now);
+
+/** Set or clear talkgroup hold (0 = no hold). */
+void dmrStatus_holdTg(uint32_t tg);
+
+/** Return the currently held talkgroup ID (0 = none). */
+uint32_t dmrStatus_heldTg(void);
+
+/** Record decoded Talker Alias for a timeslot (0..2). */
+void dmrStatus_setAlias(uint8_t slot, const char *alias);
+
+/** Copy active Talker Alias for a timeslot (0..2); returns true if non-empty. */
+bool dmr_getAlias(uint8_t slot, char *buf, size_t len);
+
+/** Copy Talker Alias for recent call index (0..nRecent-1); returns true if non-empty. */
+bool dmr_getRecentAlias(uint8_t idx, char *buf, size_t len);
+
+/** Mark whether the call on slot (0..2) is being decrypted with the channel key. */
+void dmrStatus_setDecrypted(uint8_t slot, bool decrypted);
 
 #ifdef __cplusplus
 }

@@ -98,31 +98,32 @@ static int syncSum[4];
 
 static void initTables(void)
 {
-    const double a = 0.2;
+    const float a = 0.2f;
+    const float pi = (float)M_PI;
 
     if (rrcReady)
         return;
 
-    double sum = 0;
+    float sum = 0.0f;
     for (int i = 0; i < TAPS; i++) {
-        double t = (double)(i - TAPS / 2) / SPS;
-        double h;
-        if (fabs(t) < 1e-9) {
-            h = 1.0 - a + 4.0 * a / M_PI;
-        } else if (fabs(fabs(t) - 1.0 / (4.0 * a)) < 1e-9) {
-            h = a / sqrt(2.0)
-              * ((1.0 + 2.0 / M_PI) * sin(M_PI / (4.0 * a))
-                 + (1.0 - 2.0 / M_PI) * cos(M_PI / (4.0 * a)));
+        float t = (float)(i - TAPS / 2) / (float)SPS;
+        float h;
+        if (fabsf(t) < 1e-6f) {
+            h = 1.0f - a + 4.0f * a / pi;
+        } else if (fabsf(fabsf(t) - 1.0f / (4.0f * a)) < 1e-6f) {
+            h = a / sqrtf(2.0f)
+              * ((1.0f + 2.0f / pi) * sinf(pi / (4.0f * a))
+                 + (1.0f - 2.0f / pi) * cosf(pi / (4.0f * a)));
         } else {
-            h = (sin(M_PI * t * (1.0 - a))
-                 + 4.0 * a * t * cos(M_PI * t * (1.0 + a)))
-              / (M_PI * t * (1.0 - (4.0 * a * t) * (4.0 * a * t)));
+            h = (sinf(pi * t * (1.0f - a))
+                 + 4.0f * a * t * cosf(pi * t * (1.0f + a)))
+              / (pi * t * (1.0f - (4.0f * a * t) * (4.0f * a * t)));
         }
-        rrc[i] = (float)h;
+        rrc[i] = h;
         sum += h;
     }
     for (int i = 0; i < TAPS; i++)
-        rrc[i] = (float)(rrc[i] / sum);
+        rrc[i] /= sum;
 
     for (int f = 0; f < 4; f++) {
         syncSum[f] = 0;

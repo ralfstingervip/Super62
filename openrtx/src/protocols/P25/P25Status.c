@@ -12,6 +12,9 @@
 #include "hwconfig.h"
 #endif
 #endif
+#ifdef CONFIG_CHLIST
+#include "core/chlist.h"
+#endif
 #include "protocols/P25/P25Status.h"
 
 /* Place large status + recent history in PSRAM on targets that define it.
@@ -26,10 +29,18 @@
 static pthread_mutex_t statusMutex = PTHREAD_MUTEX_INITIALIZER;
 static struct p25Status status P25_MEMORY;
 static bool statusInited;
-static struct p25Filter filter = { 0u, true, false };
+static struct p25Filter filter = { 0u, true, false, false };
 static bool stopped;
 static bool filtered;
 static uint32_t stops;
+static uint16_t lockouts[P25_MAX_LOCKOUTS];
+static uint8_t nLockouts;
+static long long lastLoggedMissTick = -1;
+static struct {
+    uint16_t sg;
+    uint16_t member;
+} activePatches[P25_TRUNK_MAX_PATCHES];
+static uint8_t nActivePatches;
 
 static void ensureInitLocked(void)
 {
@@ -39,19 +50,47 @@ static void ensureInitLocked(void)
     }
 }
 
+static bool isLockedOutLocked(uint16_t tgid)
+{
+    if (tgid == 0u)
+        return false;
+    for (uint8_t i = 0u; i < nLockouts; i++) {
+        if (lockouts[i] == tgid)
+            return true;
+    }
+    return false;
+}
+
 static bool wantedLocked(const struct p25Call *c)
 {
     if (c == NULL)
         return false;
-    if (filter.nacFilter != 0u && c->nacKnown
-        && c->nac != (uint16_t)(filter.nacFilter - 1u))
-        return false;
+    if (filter.nacFilter != 0u && c->nacKnown) {
+        uint16_t want = (uint16_t)(filter.nacFilter - 1u);
+        uint16_t got = c->nac & 0x0FFFu;
+        if (want != 0xF7Eu && want != 0xF7Fu && got != 0xF7Eu && got != 0xF7Fu
+            && got != want)
+            return false;
+    }
     if (!filter.showEnc && c->encrypted)
         return false;
+    if (!status.trunked && c->ids && c->group && c->tgid != 0u) {
+        if (status.heldTg != 0u && c->tgid != status.heldTg)
+            return false;
+        if (isLockedOutLocked(c->tgid))
+            return false;
+#ifdef CONFIG_CHLIST
+        if (chlist_p25TgBlockedSys(c->tgid, status.sysId))
+            return false;
+        if (!filter.monitorAll && chlist_p25TgHasAllow()
+            && !chlist_p25TgAllowedSys(c->tgid, status.sysId, NULL))
+            return false;
+#endif
+    }
     return true;
 }
 
-static void addRecentLocked(const struct p25StatusCall *c)
+static void addRecentLocked(const struct p25StatusCall *c, bool resetStopped)
 {
     struct p25StatusCall e = *c;
 
@@ -61,7 +100,8 @@ static void addRecentLocked(const struct p25StatusCall *c)
         const struct p25Call *o = &status.recent[i].call;
         if (o->ids && e.call.ids && o->group == e.call.group
             && o->tgid == e.call.tgid && o->dst == e.call.dst
-            && o->src == e.call.src) {
+            && o->src == e.call.src
+            && status.recent[i].missReason == e.missReason) {
             memmove(&status.recent[i], &status.recent[i + 1],
                     (status.nRecent - i - 1u) * sizeof(status.recent[0]));
             status.nRecent--;
@@ -74,7 +114,8 @@ static void addRecentLocked(const struct p25StatusCall *c)
             status.nRecent * sizeof(status.recent[0]));
     status.recent[0] = e;
     status.nRecent++;
-    status.recentStopped = false;
+    if (resetStopped)
+        status.recentStopped = false;
 }
 
 void p25_getStatus(struct p25Status *out)
@@ -123,6 +164,7 @@ const struct p25StatusCall *p25_shownCall(const struct p25Status *s,
     if (s->current.active)
         return &s->current;
     if (s->nRecent > 0u && !s->recentStopped
+        && s->recent[0].missReason == P25_MISS_NONE
         && now - s->recent[0].last < P25_STATUS_HANG_MS)
         return &s->recent[0];
     return NULL;
@@ -144,6 +186,8 @@ void p25Status_reset(uint32_t freqHz)
     status.tunedHz = freqHz;
     stopped = false;
     filtered = false;
+    nActivePatches = 0u;
+    lastLoggedMissTick = -1;
     pthread_mutex_unlock(&statusMutex);
 }
 
@@ -183,12 +227,17 @@ bool p25Status_onCall(const struct p25Call *call, bool newCall, long long now)
         if (s->active) {
             s->last = now;
             s->active = false;
-            addRecentLocked(s);
+            addRecentLocked(s, true);
         }
         s->call = *call;
         s->start = now;
+        s->vcHz = status.vcHz;
+        s->missReason = P25_MISS_NONE;
     } else if (call->ids || !s->call.ids) {
         s->call = *call;
+        if (status.vcHz != 0u)
+            s->vcHz = status.vcHz;
+        s->missReason = P25_MISS_NONE;
     } else {
         /* Preserve known IDs on partial metadata update (e.g. LDU2 ES) */
         s->call.algId = call->algId;
@@ -215,7 +264,7 @@ void p25Status_onTdu(long long now)
     if (status.current.active) {
         status.current.last = now;
         status.current.active = false;
-        addRecentLocked(&status.current);
+        addRecentLocked(&status.current, true);
     }
     pthread_mutex_unlock(&statusMutex);
 }
@@ -233,7 +282,7 @@ bool p25Status_stopCall(long long now)
         stops++;
         s->last = now;
         s->active = false;
-        addRecentLocked(s);
+        addRecentLocked(s, true);
         status.recentStopped = true;
         didStop = true;
     } else if (status.vcHz != 0u) {
@@ -242,6 +291,7 @@ bool p25Status_stopCall(long long now)
         stops++;
         didStop = true;
     } else if (status.nRecent > 0u && !status.recentStopped
+               && status.recent[0].missReason == P25_MISS_NONE
                && now - status.recent[0].last < P25_STATUS_HANG_MS) {
         status.recentStopped = true;
         didStop = true;
@@ -285,6 +335,77 @@ void p25Status_setFilter(uint16_t nacFilter, bool follow, bool showEnc)
     pthread_mutex_unlock(&statusMutex);
 }
 
+void p25Status_setMonitorAll(bool monitorAll)
+{
+    pthread_mutex_lock(&statusMutex);
+    filter.monitorAll = monitorAll;
+    pthread_mutex_unlock(&statusMutex);
+}
+
+bool p25Status_lockoutToggle(uint16_t tgid)
+{
+    if (tgid == 0u)
+        return false;
+    pthread_mutex_lock(&statusMutex);
+    for (uint8_t i = 0u; i < nLockouts; i++) {
+        if (lockouts[i] == tgid) {
+            memmove(&lockouts[i], &lockouts[i + 1u],
+                    (nLockouts - i - 1u) * sizeof(lockouts[0]));
+            nLockouts--;
+            pthread_mutex_unlock(&statusMutex);
+            return false;
+        }
+    }
+    if (nLockouts < P25_MAX_LOCKOUTS) {
+        lockouts[nLockouts++] = tgid;
+    } else {
+        memmove(&lockouts[0], &lockouts[1],
+                (P25_MAX_LOCKOUTS - 1u) * sizeof(lockouts[0]));
+        lockouts[P25_MAX_LOCKOUTS - 1u] = tgid;
+    }
+    pthread_mutex_unlock(&statusMutex);
+    return true;
+}
+
+bool p25Status_isLockedOut(uint16_t tgid)
+{
+    pthread_mutex_lock(&statusMutex);
+    bool locked = isLockedOutLocked(tgid);
+    pthread_mutex_unlock(&statusMutex);
+    return locked;
+}
+
+uint8_t p25Status_lockoutCount(void)
+{
+    pthread_mutex_lock(&statusMutex);
+    uint8_t n = nLockouts;
+    pthread_mutex_unlock(&statusMutex);
+    return n;
+}
+
+void p25Status_clearLockouts(void)
+{
+    pthread_mutex_lock(&statusMutex);
+    nLockouts = 0u;
+    pthread_mutex_unlock(&statusMutex);
+}
+
+uint16_t p25Status_patchMember(uint16_t sg)
+{
+    if (sg == 0u)
+        return 0u;
+    pthread_mutex_lock(&statusMutex);
+    uint16_t member = 0u;
+    for (uint8_t i = 0u; i < nActivePatches; i++) {
+        if (activePatches[i].sg == sg) {
+            member = activePatches[i].member;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&statusMutex);
+    return member;
+}
+
 void p25Status_getFilter(struct p25Filter *out)
 {
     if (out == NULL)
@@ -319,6 +440,9 @@ void p25Status_setTrunk(const struct p25Trunk *t, long long nowMs)
         status.sysId = 0u;
         status.rfssId = 0u;
         status.siteId = 0u;
+        status.patchMember = 0u;
+        memset(&status.lastMiss, 0, sizeof(status.lastMiss));
+        nActivePatches = 0u;
     } else {
 #ifdef CONFIG_P25_TRUNK
         status.trunkState = t->state;
@@ -332,6 +456,71 @@ void p25Status_setTrunk(const struct p25Trunk *t, long long nowMs)
         status.sysId = t->sysId;
         status.rfssId = t->rfssId;
         status.siteId = t->siteId;
+        status.lastMiss = t->lastMiss;
+        if (status.current.active && t->vcHz != 0u)
+            status.current.vcHz = t->vcHz;
+
+        /* Mirror active patch supergroup mappings for UI */
+        nActivePatches = 0u;
+        for (uint8_t i = 0u; i < P25_TRUNK_MAX_PATCHES; i++) {
+            const struct p25PatchEntry *p = &t->patches[i];
+            if (p->valid && nowMs < p->expiresAt) {
+                activePatches[nActivePatches].sg = p->supergroup;
+                activePatches[nActivePatches].member = p->member;
+                nActivePatches++;
+            }
+        }
+        status.patchMember =
+            (status.current.active && status.current.call.group) ?
+                p25Trunk_patchMember(t, status.current.call.tgid, nowMs) :
+                0u;
+
+        /* Log unfollowed TDMA/BAND/NOIDEN/ENC/NOFOLLOW grants (deduped 5 s) */
+        const struct p25GrantMiss *m = &t->lastMiss;
+        bool loggable = (m->reason == P25_MISS_TDMA)
+                     || (m->reason == P25_MISS_BAND)
+                     || (m->reason == P25_MISS_NOIDEN)
+                     || (m->reason == P25_MISS_ENC)
+                     || (m->reason == P25_MISS_NOFOLLOW);
+        if (loggable && m->tickMs != lastLoggedMissTick) {
+            lastLoggedMissTick = m->tickMs;
+            bool dup = false;
+            for (uint8_t i = 0u; i < status.nRecent; i++) {
+                struct p25StatusCall *r = &status.recent[i];
+                if (r->missReason == (uint8_t)m->reason
+                    && r->call.group == m->isGroup
+                    && r->call.tgid == m->tgid && r->call.dst == m->dst
+                    && (nowMs - r->last) < 5000) {
+                    r->last = nowMs;
+                    if (m->src != 0u && r->call.src == 0u)
+                        r->call.src = m->src;
+                    if (m->freqHz != 0u)
+                        r->vcHz = m->freqHz;
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                struct p25StatusCall sc;
+                memset(&sc, 0, sizeof(sc));
+                sc.call.ids = true;
+                sc.call.group = m->isGroup;
+                sc.call.tgid = m->tgid;
+                sc.call.dst = m->dst;
+                sc.call.src = m->src;
+                sc.call.encrypted = m->encrypted;
+                sc.call.emergency = m->emergency;
+                sc.call.nac = status.nac;
+                sc.call.nacKnown = status.nacKnown;
+                sc.call.algId = m->encrypted ? 0x01u : 0x80u;
+                sc.start = nowMs;
+                sc.last = nowMs;
+                sc.vcHz = m->freqHz;
+                sc.missReason = (uint8_t)m->reason;
+                sc.active = false;
+                addRecentLocked(&sc, false);
+            }
+        }
 #else
         (void)t;
         (void)nowMs;

@@ -33,6 +33,7 @@ void dmrTxVoxOff(void);
 #ifdef CONFIG_ROGER_BEEP
 void dmrTxTalkPermit(uint8_t style);
 #endif
+void dmrTxBonk(void);
 #endif
 
 class OpMode_DMR : public OpMode

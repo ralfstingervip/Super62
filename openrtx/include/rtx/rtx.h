@@ -42,7 +42,10 @@ typedef struct
 
     uint8_t  can      : 4,  /**< M17 Channel Access Number     */
              canRxEn  : 1,  /**< M17 Check CAN on RX           */
-             _unused  : 3;
+             monitor  : 1,  /**< Force squelch open (Monitor)  */
+             m17Enc   : 1,  /**< M17 RX stream is encrypted    */
+             _unused  : 1;
+    uint8_t  m17BitErr;     /**< M17 RX Viterbi bit errors     */
 
     char     source_address[10];       /**< M17 call source address    */
     char     destination_address[10];  /**< M17 call routing address   */
@@ -138,6 +141,37 @@ rssi_t rtx_getRssi();
  * @return true if RX squelch is open.
  */
 bool rtx_rxSquelchOpen();
+
+/**
+ * Reasons a TX attempt was refused or cut off by the RTX thread.
+ */
+enum txRefuseReason
+{
+    TX_REFUSE_NONE = 0,
+    TX_REFUSE_REPEATER,
+    TX_REFUSE_NO_ID,
+    TX_REFUSE_NO_CALL,
+    TX_REFUSE_BUSY,
+    TX_REFUSE_TOT,
+    TX_REFUSE_TRUNKED,
+    TX_REFUSE_RX_ONLY,
+    TX_REFUSE_BAND,
+    TX_REFUSE_LOW_BAT,
+    TX_REFUSE_CODEC
+};
+
+/** Record a TX refusal reason for the UI to display (thread-safe). */
+void rtx_setTxRefuse(uint8_t reason);
+
+/** Read and clear the pending TX refusal reason (UI thread). */
+uint8_t rtx_takeTxRefuse(void);
+
+/** Convert settings.txTimeout (0=180s, 1=60s, 2=120s, 3=Off) to ms (0=off). */
+static inline uint32_t rtx_totMs(uint8_t totSetting)
+{
+    static const uint32_t tbl[4] = { 180000u, 60000u, 120000u, 0u };
+    return tbl[totSetting & 3u];
+}
 
 #ifdef __cplusplus
 }

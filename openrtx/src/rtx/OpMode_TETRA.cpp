@@ -127,8 +127,77 @@ static int16_t inLo, inHi;      // Sample range of the last block
 static bool cellMoved;          // Cell tracking moved: restart the receiver
 
 #ifdef CONFIG_TETRA_FOLLOW
+struct callMeta {
+    bool used;
+    uint16_t callId;
+    uint32_t dst;
+    uint32_t talker;
+    bool group;
+};
+
+static struct callMeta callMeta[TETRA_FOLLOW_MAX_CALLS];
+static uint8_t callMetaNext;
+
+static void clearCallMeta(void)
+{
+    memset(callMeta, 0, sizeof(callMeta));
+    callMetaNext = 0;
+}
+
+static struct callMeta *findCallMeta(uint16_t callId)
+{
+    if (callId == 0)
+        return NULL;
+    for (unsigned i = 0; i < TETRA_FOLLOW_MAX_CALLS; i++) {
+        if (callMeta[i].used && callMeta[i].callId == callId)
+            return &callMeta[i];
+    }
+    return NULL;
+}
+
+static void noteCallMeta(const struct tetra_call *c)
+{
+    if (c->call_id == 0)
+        return;
+    struct callMeta *m = findCallMeta(c->call_id);
+    if (c->what == TETRA_CALL_RELEASE) {
+        if (m != NULL)
+            m->used = false;
+        return;
+    }
+    if (m == NULL) {
+        for (unsigned i = 0; i < TETRA_FOLLOW_MAX_CALLS && m == NULL; i++) {
+            if (!callMeta[i].used)
+                m = &callMeta[i];
+        }
+        if (m == NULL) {
+            m = &callMeta[callMetaNext];
+            callMetaNext = (uint8_t)((callMetaNext + 1) % TETRA_FOLLOW_MAX_CALLS);
+        }
+        memset(m, 0, sizeof(*m));
+        m->used = true;
+        m->callId = c->call_id;
+        m->group = true;
+    }
+    if (c->dst_ssi != 0) {
+        m->dst = c->dst_ssi;
+        m->group = c->group;
+    }
+    if (c->what == TETRA_CALL_TX_CEASED)
+        m->talker = 0;
+    else if (c->src_ssi != 0)
+        m->talker = c->src_ssi;
+}
+
 static uint8_t callPriority(uint32_t dst, uint32_t src, uint8_t netPriority);
 static void priorityTakeover(void);
+#endif
+
+#ifdef CONFIG_TETRA_ROAM
+static bool homeNetworkSet;
+static uint16_t homeMcc;
+static uint16_t homeMnc;
+static bool userSearch;
 #endif
 
 #ifdef CONFIG_TETRA_LOG
@@ -353,6 +422,9 @@ static void roamLog(enum tetraRoamState before, bool measuredAll,
 static void moveCell(uint32_t freq)
 {
     tetraFollow_init(&follower, freq);
+#ifdef CONFIG_TETRA_FOLLOW
+    clearCallMeta();
+#endif
     tetraFilter_init(&filter);
     filterSelection = tetraIds_selection();
     tetraFilter_select(&filter, tetraIds_selectedFilter());
@@ -406,6 +478,7 @@ static void roamStep()
     /* Search for the best signal, asked for on the keypad */
     if (tetraStatus_searchRequests() != searchRequests) {
         searchRequests = tetraStatus_searchRequests();
+        userSearch = true;
         tetraRoam_search(&roam, getTick());
         TLOG("roam: search asked, measuring %u carriers", roam.nCand);
         before = roam.state;
@@ -425,8 +498,33 @@ static void roamStep()
         roamLogMeasured(m, n, measured);
 #endif
     }
-    struct tetraRoamStep s = tetraRoam_tick(&roam, getTick(), ts.sync, decoding,
+
+    long long now = getTick();
+    bool roamLocked = ts.sync;
+    if (roam.state == TETRA_ROAM_TRY && !userSearch && homeNetworkSet
+        && ts.sync) {
+        if (!ts.cell) {
+            /* Wait for cell MCC/MNC before accepting this candidate */
+            roamLocked = false;
+        } else if (ts.mcc != homeMcc || ts.mnc != homeMnc) {
+            TLOG("roam: rejecting %s (MCC %u MNC %u != home %u-%u)",
+                 mhz(roam.serving), ts.mcc, ts.mnc, homeMcc, homeMnc);
+            roam.since = now - TETRA_ROAM_TRY_MS;
+            roamLocked = false;
+        }
+    }
+
+    struct tetraRoamStep s = tetraRoam_tick(&roam, now, roamLocked, decoding,
                                             busy, rssi);
+
+    if (userSearch && roam.state == TETRA_ROAM_LOCKED && roamLocked) {
+        userSearch = false;
+        if (ts.cell) {
+            homeMcc = ts.mcc;
+            homeMnc = ts.mnc;
+            homeNetworkSet = true;
+        }
+    }
 
     switch (s.action) {
         case TETRA_ROAM_PROBE: {
@@ -456,6 +554,20 @@ static void roamStep()
     tetraStatus_setRoamState((uint8_t)roam.state);
 }
 
+static bool freqInHwBands(uint32_t hz)
+{
+    const hwInfo_t *hw = platform_getHwInfo();
+    if (hw == NULL)
+        return true;
+    if (hw->vhf_band && hz >= (uint32_t)hw->vhf_minFreq * 1000000u
+        && hz <= (uint32_t)hw->vhf_maxFreq * 1000000u)
+        return true;
+    if (hw->uhf_band && hz >= (uint32_t)hw->uhf_minFreq * 1000000u
+        && hz <= (uint32_t)hw->uhf_maxFreq * 1000000u)
+        return true;
+    return false;
+}
+
 /**
  * Start tracking from the configured frequency, with the TETRA channels of
  * the channel list as the carriers to search.
@@ -463,13 +575,30 @@ static void roamStep()
 static void roamInit(uint32_t home)
 {
     channel_t ch;
+    unsigned truncated = 0;
 
     tetraRoam_init(&roam, home, getTick());
     searchRequests = tetraStatus_searchRequests();
     for (uint16_t i = 0; cps_readChannel(&ch, i) == 0; i++) {
-        if (ch.mode == OPMODE_TETRA)
-            tetraRoam_addScan(&roam, ch.rx_frequency);
+        if (ch.mode != OPMODE_TETRA || !freqInHwBands(ch.rx_frequency))
+            continue;
+        if (roam.nScan >= TETRA_ROAM_MAX_SCAN) {
+            bool dup = false;
+            for (unsigned j = 0; j < roam.nScan; j++) {
+                if (roam.scan[j] == ch.rx_frequency) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup && ch.rx_frequency != 0)
+                truncated++;
+            continue;
+        }
+        tetraRoam_addScan(&roam, ch.rx_frequency);
     }
+    if (truncated > 0)
+        TLOG("roam: scan list truncated (%u extra channels, max %u)", truncated,
+             (unsigned)TETRA_ROAM_MAX_SCAN);
 }
 #endif
 
@@ -490,6 +619,11 @@ static void onEvent(void *user, const struct tetra_event *ev)
     tetraStatus_onEvent(user, ev);
 
 #ifdef CONFIG_TETRA_ROAM
+    if (ev->type == TETRA_EV_CELL && !homeNetworkSet && ev->u.cell != NULL) {
+        homeMcc = ev->u.cell->mcc;
+        homeMnc = ev->u.cell->mnc;
+        homeNetworkSet = true;
+    }
     if (ev->type == TETRA_EV_NETWORK)
         onNeighbours(ev->u.network);
 #endif
@@ -499,6 +633,8 @@ static void onEvent(void *user, const struct tetra_event *ev)
         case TETRA_EV_CALL: {
             const struct tetra_call *c = &ev->u.call;
             struct tetraFollowCall fc;
+
+            noteCallMeta(c);
 
             switch (c->what) {
                 case TETRA_CALL_RELEASE:
@@ -535,11 +671,17 @@ static void onEvent(void *user, const struct tetra_event *ev)
             break;
         }
 
-        case TETRA_EV_TRAFFIC:
+        case TETRA_EV_TRAFFIC: {
+            if (ev->u.traffic.talker_ssi != 0) {
+                struct callMeta *m = findCallMeta(ev->u.traffic.call_id);
+                if (m != NULL)
+                    m->talker = ev->u.traffic.talker_ssi;
+            }
             tetraFollow_traffic(&follower, ev->u.traffic.call_id,
                                 ev->u.traffic.circuit_type == 0,
                                 ev->u.traffic.encrypted, getTick());
             break;
+        }
 
         default:
             break;
@@ -574,6 +716,11 @@ static void priorityTakeover(void)
     if (!follower.preempted)
         return;
     follower.preempted = false;
+
+    const struct callMeta *m = findCallMeta(follower.callId);
+    tetraStatus_select(follower.callId, m != NULL ? m->dst : 0,
+                       m != NULL ? m->talker : 0,
+                       m != NULL ? m->group : true);
 
     TLOG("follow: priority %u call %u takes over", follower.selectedPriority,
          follower.callId);
@@ -658,6 +805,16 @@ static bool onRetune(void *user, const struct tetra_retune *r)
     lastDeclined = 0xffff;
 
     priorityTakeover();
+    if (!fr.main) {
+        struct tetraStatus ts;
+        tetra_getStatus(&ts);
+        if (!ts.call || ts.callId != r->call_id) {
+            const struct callMeta *m = findCallMeta(r->call_id);
+            uint32_t dst = (m != NULL && m->dst != 0) ? m->dst : r->dst_ssi;
+            tetraStatus_select(r->call_id, dst, m != NULL ? m->talker : 0,
+                               m != NULL ? m->group : true);
+        }
+    }
     tune();
 #ifdef CONFIG_TETRA_LOG
     struct tetraFollowTarget t = tetraFollow_target(&follower);
@@ -726,8 +883,9 @@ static float afcSum;
 static uint32_t afcCount;
 static long long afcStart;
 static long long lastCrcTick;
-static int32_t afcApplied;
+static volatile int32_t afcApplied;
 static bool afcLoaded; /* Stored correction read, once per power on */
+static volatile bool afcResetRequest;
 
 static int32_t afcStored(void)
 {
@@ -764,11 +922,31 @@ static void afcApply(int32_t offset)
     }
 }
 
+static bool afcCheckReset(void)
+{
+    if (!afcResetRequest)
+        return false;
+    afcResetRequest = false;
+    afcOffset = 0;
+    afcLoaded = true;
+    afcSum = 0;
+    afcCount = 0;
+    afcStart = getTick();
+    lastCrcTick = afcStart;
+    afcApply(0);
+    pthread_mutex_lock(&state_mutex);
+    state.settings.tetraAfcOffset = 0;
+    pthread_mutex_unlock(&state_mutex);
+    return true;
+}
+
 /**
  * Called after each block of samples.
  */
 static void afcUpdate(void)
 {
+    if (afcCheckReset())
+        return;
     if (!afcEnabled()) {
         afcApply(0);
         afcSum = 0;
@@ -891,6 +1069,9 @@ void OpMode_TETRA::reset()
     filterSelection = tetraIds_selection();
     tetraFilter_select(&filter, tetraIds_selectedFilter());
     tetraFollow_init(&follower, homeFreq);
+#ifdef CONFIG_TETRA_FOLLOW
+    clearCallMeta();
+#endif
     if (!tetraStateReady)
         memset(&tmo, 0, sizeof(tmo));
     resync(false);
@@ -899,6 +1080,10 @@ void OpMode_TETRA::reset()
     tetraStatus_reset();
     tetraStatus_setTuned(homeFreq);
 #ifdef CONFIG_TETRA_ROAM
+    homeNetworkSet = false;
+    homeMcc = 0;
+    homeMnc = 0;
+    userSearch = false;
     roamInit(homeFreq);
 #endif
     tetraStateReady = true;
@@ -947,19 +1132,21 @@ void OpMode_TETRA::enable()
     platform_ledOff(GREEN); /* Lit only while speech plays (TetraSpeech.c) */
 #ifdef CONFIG_TETRA_AFC
     /* The stored correction, once per power on */
-    if (!afcLoaded) {
-        int32_t stored = afcStored();
-        if (stored > AFC_RANGE || stored < -AFC_RANGE)
-            stored = 0;
-        afcOffset = (stored / 10) * 10;
-        afcLoaded = true;
+    if (!afcCheckReset()) {
+        if (!afcLoaded) {
+            int32_t stored = afcStored();
+            if (stored > AFC_RANGE || stored < -AFC_RANGE)
+                stored = 0;
+            afcOffset = (stored / 10) * 10;
+            afcLoaded = true;
+        }
+        /* Before receiving starts: no retune once it has settled */
+        afcApply(afcEnabled() ? afcOffset : 0);
+        afcSum = 0;
+        afcCount = 0;
+        afcStart = getTick();
+        lastCrcTick = afcStart; /* Not "lost" before trying */
     }
-    /* Before receiving starts: no retune once it has settled */
-    afcApply(afcEnabled() ? afcOffset : 0);
-    afcSum = 0;
-    afcCount = 0;
-    afcStart = getTick();
-    lastCrcTick = afcStart; /* Not "lost" before trying */
 #endif
     reset();
     tetraSpeech_start();
@@ -1062,6 +1249,9 @@ void OpMode_TETRA::update(rtxStatus_t *const rtx, const bool newCfg)
     }
 
     rtxCfg = rtx;
+#ifdef CONFIG_TETRA_AFC
+    afcCheckReset();
+#endif
     if (startRx) {
         startSampling();
         radio_enableRx();
@@ -1283,6 +1473,14 @@ void OpMode_TETRA::update(rtxStatus_t *const rtx, const bool newCfg)
         && tetra_tmo_locked(&tmo)
         && tetraFollow_join(&follower, joinAllowed, getTick())) {
         struct tetraFollowTarget t = tetraFollow_target(&follower);
+        struct tetraStatus ts;
+        tetra_getStatus(&ts);
+        if (!ts.call || ts.callId != follower.callId) {
+            const struct callMeta *m = findCallMeta(follower.callId);
+            tetraStatus_select(follower.callId, m != NULL ? m->dst : 0,
+                               m != NULL ? m->talker : 0,
+                               m != NULL ? m->group : true);
+        }
         tetra_tmo_resync(&tmo);
         TLOG("follow: join call %u on carrier %u >> %s slots 0x%x",
              follower.callId, follower.carrier, mhz(t.freq), t.slots);
@@ -1316,11 +1514,12 @@ void OpMode_TETRA::update(rtxStatus_t *const rtx, const bool newCfg)
 #endif
         TLOG("signal %d dBm on %s, %s, phase error %u%%, offset %+d Hz, "
              "correction %+d Hz, crc ok %lu, reacquired %lu, realigned %lu, "
-             "input %d..%d",
+             "input %d..%d, cpu %lu ms",
              radio_getRssi(), mhz(rtxCfg->rxFrequency),
              tetraStatus_sync() ? "locked" : "no lock", d.phaseErr, d.carrierHz,
              correction, (unsigned long)d.crcOk, (unsigned long)d.reacquired,
-             (unsigned long)d.realigned, inLo, inHi);
+             (unsigned long)d.realigned, inLo, inHi,
+             (unsigned long)d.updateMax);
     }
 #endif
 
@@ -1331,10 +1530,16 @@ void OpMode_TETRA::update(rtxStatus_t *const rtx, const bool newCfg)
         tetraStatus_setDemod(tetraDemod_phaseError(&demod),
                              tetraDemod_carrierOffset(&demod));
 
-    if (tetraStatus_sync())
+    if (tetraSpeech_playing()) {
         platform_ledOn(GREEN);
-    else
+    } else if (tetraStatus_sync()) {
+        if ((getTick() % 2000) < 100)
+            platform_ledOn(GREEN);
+        else
+            platform_ledOff(GREEN);
+    } else {
         platform_ledOff(GREEN);
+    }
 }
 
 void tetra_getDiag(struct tetraDiag *out)
@@ -1369,4 +1574,20 @@ void tetra_requestReset(bool seedEqualizer)
 {
     eqSeed = seedEqualizer;
     resetRequest = true;
+}
+
+int32_t tetra_afcApplied(void)
+{
+#ifdef CONFIG_TETRA_AFC
+    return afcApplied;
+#else
+    return 0;
+#endif
+}
+
+void tetra_resetAfc(void)
+{
+#ifdef CONFIG_TETRA_AFC
+    afcResetRequest = true;
+#endif
 }

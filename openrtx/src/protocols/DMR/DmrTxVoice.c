@@ -15,6 +15,7 @@
 #include "core/audio_path.h"
 #include "core/audio_stream.h"
 #include "core/roger_beep.h"
+#include "core/state.h"
 #include "hwconfig.h" /* CONFIG_DMR_SECTION */
 #ifdef CONFIG_DMR_TX
 #include "protocols/DMR/DmrCrypt.h"
@@ -283,33 +284,42 @@ static void encode(void)
         statMicSamples++;
     }
 
-    /* The gain for this frame, from its peak and the last half second's */
-    float max = 0;
-    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
-        float a = (in[i] < 0) ? -in[i] : in[i];
-        if (a > max)
-            max = a;
+    /* Gain: 0 = Auto AGC, 1 = 4x, 2 = 8x, 3 = 16x */
+    uint8_t micMode = state.settings.digMicGain;
+    float gain;
+    if (micMode == 0u) {
+        float max = 0;
+        for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+            float a = (in[i] < 0) ? -in[i] : in[i];
+            if (a > max)
+                max = a;
+        }
+        agcPeaks[agcPos] = max;
+        agcPos = (agcPos + 1) % AGC_PEAKS;
+        for (unsigned i = 0; i < AGC_PEAKS; i++)
+            if (agcPeaks[i] > max)
+                max = agcPeaks[i];
+        float want = (max > 0) ? AGC_PEAK / max : AGC_MAX;
+        if (want > AGC_MAX)
+            want = AGC_MAX;
+        if (want < AGC_MIN)
+            want = AGC_MIN;
+        if (want < agcGain)
+            agcGain = want;
+        else if (want > AGC_RISE * agcGain)
+            agcGain *= AGC_RISE;
+        else
+            agcGain = want;
+        gain = agcGain;
+    } else {
+        static const float fixedGain[4] = { 8.0f, 4.0f, 8.0f, 16.0f };
+        gain = (micMode <= 3u) ? fixedGain[micMode] : 16.0f;
+        agcGain = gain;
     }
-    agcPeaks[agcPos] = max;
-    agcPos = (agcPos + 1) % AGC_PEAKS;
-    for (unsigned i = 0; i < AGC_PEAKS; i++)
-        if (agcPeaks[i] > max)
-            max = agcPeaks[i];
-    float want = (max > 0) ? AGC_PEAK / max : AGC_MAX;
-    if (want > AGC_MAX)
-        want = AGC_MAX;
-    if (want < AGC_MIN)
-        want = AGC_MIN;
-    if (want < agcGain)
-        agcGain = want;
-    else if (want > AGC_RISE * agcGain)
-        agcGain *= AGC_RISE;
-    else
-        agcGain = want;
-    statGain = agcGain;
+    statGain = gain;
 
     for (unsigned i = 0; i < FRAME_SAMPLES; i++)
-        in[i] = softLimit(in[i] * agcGain);
+        in[i] = softLimit(in[i] * gain);
 
     encodeRaw(false);
 }

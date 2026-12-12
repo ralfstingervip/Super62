@@ -42,9 +42,16 @@ enum dmrDataType {
     DMR_DT_RATE_1_DATA = 10,
 };
 
-/** Full link control opcodes (FLCO) of voice calls */
-#define DMR_FLCO_GROUP 0
+/** Full link control opcodes (FLCO) of voice calls and Talker Alias */
+#define DMR_FLCO_GROUP   0
 #define DMR_FLCO_PRIVATE 3
+#define DMR_FLCO_TA_HDR  4
+#define DMR_FLCO_TA_BLK1 5
+#define DMR_FLCO_TA_BLK2 6
+#define DMR_FLCO_TA_BLK3 7
+
+/** Maximum decoded Talker Alias length including NUL */
+#define DMR_ALIAS_LEN 32
 
 /** Service options of a voice call's link control */
 #define DMR_OPT_EMERGENCY 0x80
@@ -84,6 +91,7 @@ enum dmrEventType {
     DMR_EV_CALL,  /**< A call started, was named, or ended */
     DMR_EV_DATA,  /**< A data burst (CSBK, data, idle...) */
     DMR_EV_VOICE, /**< A voice burst, A to F */
+    DMR_EV_ALIAS, /**< Decoded Talker Alias from embedded LC */
 };
 
 enum dmrCallWhat {
@@ -122,6 +130,10 @@ struct dmrEvent {
             uint8_t keyId;       /**< Its key ID */
             uint32_t mi;         /**< This superframe's MI */
         } voice;
+        struct {
+            uint8_t slot;
+            char text[DMR_ALIAS_LEN];
+        } alias;
     } u;
 };
 
@@ -144,6 +156,11 @@ struct dmrLinkSlot {
     bool active;         /**< A call is on */
     uint32_t lastActive; /**< Burst index of the call's last burst */
     struct dmrCall call;
+    /* Talker Alias reassembly (embedded LC FLCO 0x04..0x07) */
+    uint8_t taFmt;
+    uint8_t taLen;
+    uint8_t taMask;
+    uint8_t taRaw[28];
 };
 
 struct dmrLink {

@@ -21,17 +21,19 @@ static bool same(const struct tetraFocus *f, uint16_t callId,
 }
 
 static void take(struct tetraFocus *f, uint16_t callId, uint8_t usageMarker,
-                 bool alarm, long long now)
+                 bool alarm, bool playable, long long now)
 {
     f->active = true;
     f->callId = callId;
     f->usageMarker = usageMarker;
     f->alarm = alarm;
+    f->playable = playable;
     f->last = now;
 }
 
 bool tetraFocus_offer(struct tetraFocus *f, uint16_t callId,
-                      uint8_t usageMarker, bool alarm, long long now)
+                      uint8_t usageMarker, bool alarm, bool playable,
+                      long long now)
 {
     if (f->active && same(f, callId, usageMarker)) {
         /* Learn what was missing */
@@ -40,13 +42,27 @@ bool tetraFocus_offer(struct tetraFocus *f, uint16_t callId,
         if (usageMarker != 0)
             f->usageMarker = usageMarker;
         f->alarm |= alarm;
+        f->playable = playable;
         f->last = now;
         return true;
     }
 
-    if (!f->active || now - f->last >= TETRA_FOCUS_HANG_MS
-        || (alarm && !f->alarm)) {
-        take(f, callId, usageMarker, alarm, now);
+    if (!f->active || now - f->last >= TETRA_FOCUS_HANG_MS) {
+        take(f, callId, usageMarker, alarm, playable, now);
+        return true;
+    }
+
+    /* A clear speech call immediately preempts an encrypted/data one;
+     * an unplayable call never preempts a playable one */
+    if (playable && !f->playable) {
+        take(f, callId, usageMarker, alarm, playable, now);
+        return true;
+    }
+    if (!playable && f->playable)
+        return false;
+
+    if (alarm && !f->alarm) {
+        take(f, callId, usageMarker, alarm, playable, now);
         return true;
     }
 

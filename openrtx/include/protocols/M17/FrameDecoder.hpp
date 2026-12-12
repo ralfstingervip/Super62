@@ -92,6 +92,14 @@ public:
         return packetFrame;
     }
 
+    /**
+     * Get the number of Viterbi bit errors corrected in the last decoded frame.
+     */
+    uint16_t getBitErrors() const
+    {
+        return lastBitErrs;
+    }
+
 private:
     /**
      * Determine frame type by searching which syncword among the standard M17
@@ -139,6 +147,7 @@ private:
     bool decodeLich(std::array<uint8_t, 6> &segment, const lich_t &lich);
 
     uint8_t lsfSegmentMap;      ///< Bitmap for LSF reassembly from LICH
+    uint16_t lastBitErrs;       ///< Viterbi bit errors in last decoded frame
     LinkSetupFrame lsf;         ///< Latest LSF received.
     LinkSetupFrame lsfFromLich; ///< LSF assembled from LICH segments.
     StreamFrame streamFrame;    ///< Latest stream dat frame received.

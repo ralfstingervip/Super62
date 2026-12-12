@@ -18,6 +18,7 @@
 #include "core/audio_stream.h"
 #include "rtx/rtx.h"
 #include "core/replay.h"
+#include "core/state.h"
 #include "interfaces/delays.h"
 #include "interfaces/platform.h"
 #include "protocols/DMR/DmrCrypt.h"
@@ -78,9 +79,9 @@ static uint8_t key[DMR_CRYPT_KEY_BYTES]; /* Of the encrypted frames queued */
 static unsigned queueHead;
 static unsigned queueCount;
 
-static uint8_t followSlot;                    /* rtx thread only, 0xff none */
+static volatile uint8_t followSlot = 0xff;    /* rtx thread writes, UI reads */
 static volatile uint8_t recMode = OPMODE_DMR; /* Replay's mode */
-static long long followLast;
+static volatile long long followLast;
 
 /*
  * Playback thread only. Shared DTCM scratchpad in lib/mbelib-neo/openrtx_alloc.c
@@ -192,9 +193,11 @@ static float frameGain(struct gainState *g, const float *in)
 /** Synthesized speech to int16, scaled and gained */
 static void toPcm(struct gainState *g, float *a, stream_sample_t *out)
 {
+    static const float boostTbl[4] = { 1.0f, 1.41421356f, 2.0f, 2.0f };
+    float boost = boostTbl[state.settings.digRxBoost & 3u];
     for (unsigned i = 0; i < FRAME_SAMPLES; i++)
         a[i] *= NEO_SCALE;
-    float k = frameGain(g, a);
+    float k = frameGain(g, a) * boost;
     for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
         float v = a[i] * k;
         out[i] = (v > 32767.0f)  ? 32767 :
@@ -264,7 +267,9 @@ static void decode(struct frame *fr, stream_sample_t *out)
 #define ALERT_FRAMES 150    /* 3 s */
 #define ALERT_SWITCH 12     /* Frames of each tone */
 #define ALERT_LEVEL 9000    /* Peak */
+#define BEEP_FRAMES 10      /* 200 ms: 80 ms 1200 Hz, 40 ms gap, 80 ms 1500 Hz */
 static volatile uint16_t alertFrames;
+static volatile uint16_t beepFrames;
 static uint32_t alertPhase; /* Playback thread only */
 
 /** Sine of a phase, 0 to 2^32 one turn: a 16-step table, enough for an alarm */
@@ -284,19 +289,36 @@ static int32_t alertSine(uint32_t phase)
 static bool mixAlert(stream_sample_t *out)
 {
     uint16_t left = alertFrames;
-    if (left == 0)
-        return false;
-
-    unsigned n = ALERT_FRAMES - left;
-    uint32_t hz = ((n / ALERT_SWITCH) % 2 == 0) ? 960 : 640;
-    uint32_t inc = (uint32_t)(((uint64_t)hz << 32) / 8000);
-    for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
-        int32_t v = out[i] + alertSine(alertPhase) * ALERT_LEVEL / 1000;
-        alertPhase += inc;
-        out[i] = (v > 32767) ? 32767 : (v < -32768) ? -32768 : v;
+    if (left != 0) {
+        unsigned n = ALERT_FRAMES - left;
+        uint32_t hz = ((n / ALERT_SWITCH) % 2 == 0) ? 960 : 640;
+        uint32_t inc = (uint32_t)(((uint64_t)hz << 32) / 8000);
+        for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+            int32_t v = out[i] + alertSine(alertPhase) * ALERT_LEVEL / 1000;
+            alertPhase += inc;
+            out[i] = (v > 32767) ? 32767 : (v < -32768) ? -32768 : v;
+        }
+        alertFrames = left - 1;
+        return true;
     }
-    alertFrames = left - 1;
-    return true;
+
+    uint16_t bLeft = beepFrames;
+    if (bLeft != 0) {
+        unsigned n = BEEP_FRAMES - bLeft;
+        uint32_t hz = (n < 4u) ? 1200u : (n >= 6u) ? 1500u : 0u;
+        if (hz != 0u) {
+            uint32_t inc = (uint32_t)(((uint64_t)hz << 32) / 8000);
+            for (unsigned i = 0; i < FRAME_SAMPLES; i++) {
+                int32_t v = out[i] + alertSine(alertPhase) * ALERT_LEVEL / 1000;
+                alertPhase += inc;
+                out[i] = (v > 32767) ? 32767 : (v < -32768) ? -32768 : v;
+            }
+        }
+        beepFrames = bLeft - 1;
+        return true;
+    }
+
+    return false;
 }
 
 /*
@@ -494,9 +516,10 @@ static void playBurst(void)
         unsigned waiting = queued();
         decoding = waiting > 0;
         if (waiting == 0 && fifoCount() == 0 && alertFrames == 0
+            && beepFrames == 0
             && getTick() - lastSound >= SILENCE_FRAMES * 20)
             break;
-        if (alertFrames != 0)
+        if (alertFrames != 0 || beepFrames != 0)
             lastSound = getTick();
         sleepFor(0, (waiting > 0) ? 2 : 5); /* FIFO full, or nothing yet */
     }
@@ -527,7 +550,7 @@ static void *playback(void *arg)
             dropRequest = false;
             flush();
         }
-        if (queued() >= PREBUFFER_FRAMES || alertFrames != 0)
+        if (queued() >= PREBUFFER_FRAMES || alertFrames != 0 || beepFrames != 0)
             playBurst();
         else
             sleepFor(0, 10);
@@ -678,6 +701,21 @@ void dmrSpeech_alert(void)
     alertFrames = ALERT_FRAMES;
 }
 
+void dmrSpeech_beep(void)
+{
+    beepFrames = BEEP_FRAMES;
+}
+
+uint8_t dmrSpeech_followedSlot(void)
+{
+    uint8_t s = followSlot;
+    if (s == 0xff)
+        return 0xff;
+    if (getTick() - followLast >= FOLLOW_HOLD_MS)
+        return 0xff;
+    return s;
+}
+
 void dmrSpeech_stats(uint32_t *frames, uint32_t *errors, uint32_t *played,
                      uint32_t *busy, uint32_t *decodeUs)
 {
@@ -783,6 +821,15 @@ void dmrSpeech_setMode(uint8_t mode)
 
 void dmrSpeech_alert(void)
 {
+}
+
+void dmrSpeech_beep(void)
+{
+}
+
+uint8_t dmrSpeech_followedSlot(void)
+{
+    return 0xff;
 }
 
 void dmrSpeech_stats(uint32_t *frames, uint32_t *errors, uint32_t *played,

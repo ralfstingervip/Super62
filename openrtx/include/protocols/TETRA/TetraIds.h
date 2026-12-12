@@ -58,6 +58,11 @@ extern "C" {
 /** Most filters a list can define, besides "All" */
 #define TETRA_IDS_MAX_FILTERS 30
 
+/** User talkgroup override store (persisted in NVM) */
+#define TETRA_UTG_MAX    32
+#define TETRA_UTG_IGNORE 0x01
+#define TETRA_UTG_SAVE   0x02
+
 /**
  * @param ssi: talkgroup or radio identity.
  * @return its name from its own entry, or NULL if it has none.
@@ -155,6 +160,49 @@ size_t tetraIds_selectedFilter(void);
  * receiver to notice it.
  */
 uint8_t tetraIds_selection(void);
+
+/**
+ * Load user talkgroup Ignore/Save flags from NVM.
+ */
+void tetraIds_userInit(void);
+
+/**
+ * Flush pending user talkgroup flag changes to NVM after a 5 s delay.
+ */
+void tetraIds_userTask(void);
+
+/**
+ * @param ssi: talkgroup or radio identity.
+ * @return true if the user has marked this SSI as ignored.
+ */
+bool tetraIds_isIgnored(uint32_t ssi);
+
+/**
+ * Toggle the user Ignore flag for an SSI. Bumps tetraIds_selection() so the
+ * receiver re-evaluates the active call at once.
+ *
+ * @param ssi: talkgroup or radio identity.
+ * @return true if the SSI is now ignored, false if cleared or store full.
+ */
+bool tetraIds_toggleIgnore(uint32_t ssi);
+
+/**
+ * Toggle the user Save (Marked) flag for an SSI.
+ *
+ * @param ssi: talkgroup or radio identity.
+ * @return true if the SSI is now marked for saving, false if cleared or full.
+ */
+bool tetraIds_toggleSave(uint32_t ssi);
+
+/**
+ * @return number of SSIs currently marked as ignored by the user.
+ */
+size_t tetraIds_ignoredCount(void);
+
+/**
+ * Clear all user Ignore flags and bump tetraIds_selection() if any changed.
+ */
+void tetraIds_clearIgnored(void);
 
 #ifdef __cplusplus
 }

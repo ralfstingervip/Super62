@@ -66,6 +66,7 @@ static void endCall(struct dmrLink *l, struct dmrLinkSlot *s)
     s->embCount = 0;
     s->piCount = 0;
     s->miKnown = false;
+    s->taMask = 0;
 }
 
 /** A superframe begins (voice burst A): the next MI, past the first */
@@ -232,7 +233,124 @@ static void namedCall(struct dmrLink *l, struct dmrLinkSlot *s, uint8_t slot,
     s->call = c;
     s->active = true;
     s->lastActive = l->lastIndex;
+    s->taMask = 0;
     callEvent(l, s, DMR_CALL_START);
+}
+
+/** Decode assembled Talker Alias blocks and emit DMR_EV_ALIAS when complete */
+static void decodeTalkerAlias(struct dmrLink *l, struct dmrLinkSlot *s,
+                              uint8_t slot)
+{
+    if ((s->taMask & 0x01u) == 0u || s->taLen == 0u)
+        return;
+
+    char text[DMR_ALIAS_LEN];
+    size_t outLen = 0;
+    uint8_t needMask = 0x01u;
+
+    if (s->taFmt == 0u) {
+        /* 7-bit packed characters starting at taRaw[0] bit 0 (global bit 7) */
+        uint8_t nChars = (s->taLen > 31u) ? 31u : s->taLen;
+        if (nChars > 23u)
+            needMask = 0x0fu;
+        else if (nChars > 15u)
+            needMask = 0x07u;
+        else if (nChars > 7u)
+            needMask = 0x03u;
+        if ((s->taMask & needMask) != needMask)
+            return;
+
+        for (uint8_t i = 0; i < nChars && outLen + 1u < sizeof(text); i++) {
+            uint8_t ch = 0u;
+            for (unsigned b = 0; b < 7u; b++) {
+                unsigned g = 7u + (unsigned)i * 7u + b;
+                uint8_t bit = (s->taRaw[g >> 3] >> (7u - (g & 7u))) & 1u;
+                ch = (uint8_t)((ch << 1) | bit);
+            }
+            if (ch == 0u)
+                break;
+            if (ch >= 0x20u && ch <= 0x7eu)
+                text[outLen++] = (char)ch;
+        }
+    } else if (s->taFmt == 1u || s->taFmt == 2u) {
+        /* ISO-8859-1 (1) or UTF-8 (2): contiguous bytes in taRaw[1..27] */
+        uint8_t nBytes = (s->taLen > 27u) ? 27u : s->taLen;
+        if (nBytes > 20u)
+            needMask = 0x0fu;
+        else if (nBytes > 13u)
+            needMask = 0x07u;
+        else if (nBytes > 6u)
+            needMask = 0x03u;
+        if ((s->taMask & needMask) != needMask)
+            return;
+
+        for (uint8_t i = 0; i < nBytes && outLen + 1u < sizeof(text); i++) {
+            uint8_t ch = s->taRaw[1u + i];
+            if (ch == 0u)
+                break;
+            if (ch >= 0x20u && ch <= 0x7eu)
+                text[outLen++] = (char)ch;
+        }
+    } else {
+        /* UTF-16BE (3): contiguous big-endian 16-bit units in taRaw[1..26] */
+        uint8_t nChars = (s->taLen > 13u) ? 13u : s->taLen;
+        uint8_t nBytes = (uint8_t)(nChars * 2u);
+        if (nBytes > 20u)
+            needMask = 0x0fu;
+        else if (nBytes > 13u)
+            needMask = 0x07u;
+        else if (nBytes > 6u)
+            needMask = 0x03u;
+        if ((s->taMask & needMask) != needMask)
+            return;
+
+        for (uint8_t i = 0; i < nChars && outLen + 1u < sizeof(text); i++) {
+            uint16_t cp = ((uint16_t)s->taRaw[1u + 2u * i] << 8)
+                        | s->taRaw[2u + 2u * i];
+            if (cp == 0u)
+                break;
+            if (cp >= 0x20u && cp <= 0x7eu)
+                text[outLen++] = (char)cp;
+        }
+    }
+
+    while (outLen > 0u && text[outLen - 1u] == ' ')
+        outLen--;
+    text[outLen] = '\0';
+    if (outLen == 0u)
+        return;
+
+    struct dmrEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = DMR_EV_ALIAS;
+    ev.u.alias.slot = slot;
+    memcpy(ev.u.alias.text, text, outLen + 1u);
+    emit(l, &ev);
+}
+
+/** Handle a Talker Alias embedded LC block (FLCO 0x04..0x07) */
+static void takeTalkerAlias(struct dmrLink *l, struct dmrLinkSlot *s,
+                            uint8_t slot, uint8_t flco, const uint8_t lc[9])
+{
+    if (lc[1] != 0x00u)
+        return;
+
+    if (flco == DMR_FLCO_TA_HDR) {
+        uint8_t fmt = (uint8_t)((lc[2] >> 6) & 0x03u);
+        uint8_t len = (uint8_t)((lc[2] >> 1) & 0x1fu);
+        if (fmt != s->taFmt || len != s->taLen)
+            s->taMask = 0u;
+        s->taFmt = fmt;
+        s->taLen = len;
+        memcpy(&s->taRaw[0], &lc[2], 7u);
+        s->taMask |= 0x01u;
+    } else {
+        uint8_t blk = (uint8_t)(flco - DMR_FLCO_TA_HDR); /* 1..3 */
+        memcpy(&s->taRaw[blk * 7u], &lc[2], 7u);
+        s->taMask |= (uint8_t)(1u << blk);
+    }
+
+    decodeTalkerAlias(l, s, slot);
 }
 
 /** Voice heard on a slot whose call is not named yet */
@@ -454,8 +572,13 @@ static void embeddedBurst(struct dmrLink *l, const struct dmrBurst *b,
         uint8_t lc[9];
         memcpy(&s->emb[96], frag, 32);
         s->embCount = 0;
-        if (dmrFec_embeddedLcDecode(s->emb, lc))
-            namedCall(l, s, slot, cc, lc, true);
+        if (dmrFec_embeddedLcDecode(s->emb, lc)) {
+            uint8_t flco = lc[0] & 0x3fu;
+            if (flco >= DMR_FLCO_TA_HDR && flco <= DMR_FLCO_TA_BLK3)
+                takeTalkerAlias(l, s, slot, flco, lc);
+            else
+                namedCall(l, s, slot, cc, lc, true);
+        }
     } else {
         s->embCount = 0;
     }

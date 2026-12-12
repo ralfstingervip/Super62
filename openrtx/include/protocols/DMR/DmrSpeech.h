@@ -108,6 +108,17 @@ void dmrSpeech_replayFrame(const char *ambeD, int16_t *out);
 void dmrSpeech_alert(void);
 
 /**
+ * Sound a brief two-tone alert chime on the speaker (e.g. incoming private call).
+ */
+void dmrSpeech_beep(void);
+
+/**
+ * Return the timeslot currently followed by the speech decoder (0, 1, or 2),
+ * or 0xff if none (or idle past the follow hold window).
+ */
+uint8_t dmrSpeech_followedSlot(void);
+
+/**
  * Drop the speech queued and decoded, at once: the call was stopped (red).
  */
 void dmrSpeech_drop(void);

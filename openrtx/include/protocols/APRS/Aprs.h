@@ -99,6 +99,21 @@ typedef struct {
 /** Split a UI frame. Returns false if it is not a UI frame with PID 0xF0. */
 bool ax25_decode(const uint8_t *frame, size_t len, ax25_frame_t *out);
 
+typedef struct {
+    const char *call;
+    uint8_t     ssid;
+} ax25_addr_t;
+
+/**
+ * Encode an AX.25 UI frame with 0..AX25_MAX_DIGIS digipeaters (PID 0xF0,
+ * no flags, no FCS). Returns the encoded frame length in bytes, or 0 on error.
+ */
+size_t ax25_encodeUiPath(const char *dst, uint8_t dstSsid,
+                         const char *src, uint8_t srcSsid,
+                         const ax25_addr_t *digis, size_t nDigis,
+                         const char *info,
+                         uint8_t *out, size_t outCap);
+
 /**
  * Encode an AX.25 UI frame (PID 0xF0, no flags, no FCS).
  * dst and src must be non-empty; digi may be NULL or empty for direct TX.
@@ -130,23 +145,39 @@ typedef enum {
 
 typedef struct {
     aprs_type_t type;
-    bool    hasPos;
-    int32_t lat;          /* micro-degrees, north positive */
-    int32_t lon;          /* micro-degrees, east positive  */
-    char    symTable;     /* '/' or '\\' or overlay        */
-    char    symCode;
-    char    name[10];     /* object/item name, or message addressee */
-    char    text[68];     /* comment, status or message text        */
+    bool     hasPos;
+    int32_t  lat;            /* micro-degrees, north positive            */
+    int32_t  lon;            /* micro-degrees, east positive             */
+    char     symTable;       /* '/' or '\\' or overlay                   */
+    char     symCode;
+    char     name[10];       /* object/item name, or message addressee   */
+    char     text[68];       /* comment, status or message text          */
+    bool     viaIgate;       /* unwrapped from '}' third-party packet    */
+    char     msgId[6];       /* message {id or ack/rej id (1..5 alnum)   */
+    bool     isAck;          /* message is ack<id>                       */
+    bool     isRej;          /* message is rej<id>                       */
+    bool     emergency;      /* Mic-E status 000 (Emergency)             */
+    char     micEStatus[16]; /* Mic-E status label ("" if not Mic-E)     */
+    bool     hasSpeedCourse; /* Mic-E speed and course decoded           */
+    uint16_t speedKmh;       /* ground speed, km/h                       */
+    uint16_t courseDeg;      /* course, degrees (0..360)                 */
 } aprs_info_t;
 
 /** Parse the info field. Unknown types give APRS_OTHER with text = raw info. */
 void aprs_parse(const uint8_t *info, size_t len, aprs_info_t *out);
 
 /**
- * Parse the info field of a decoded frame. Same as aprs_parse, plus the Mic-E
- * position, which needs the destination address. Use this one for RX.
+ * Parse the info field of a decoded frame. Same as aprs_parse, plus Mic-E
+ * position/status/speed/course and single-level third-party ('}') unwrapping.
  */
 void aprs_parseFrame(const ax25_frame_t *f, aprs_info_t *out);
+
+/**
+ * Same as aprs_parseFrame, also writing the inner source callsign into
+ * innerSrc (if non-NULL) when a third-party ('}') packet was unwrapped.
+ */
+void aprs_parseFrameEx(const ax25_frame_t *f, aprs_info_t *out,
+                       char innerSrc[10]);
 
 #ifdef __cplusplus
 }
