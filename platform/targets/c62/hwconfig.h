@@ -87,8 +87,9 @@ extern "C" {
 #define CONFIG_TETRA_CALLREC_SECTION ".psram_section"
 
 /*
- * The UI thread's stack and the calls list in PSRAM: the heap in RAM (about
- * 77 kB) is what Codec2 allocates from when M17 starts, and it ran out
+ * Large stacks, framebuffers, and protocol buffers live in PSRAM so SRAM stays
+ * free for the Zephyr kernel heap and Newlib's malloc arena (used by Codec2
+ * when M17 starts).
  */
 #define CONFIG_UI_STACK_SECTION ".psram_section"
 #define CONFIG_UI_CALLS_SECTION ".psram_section"

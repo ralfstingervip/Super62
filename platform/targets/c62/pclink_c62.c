@@ -55,6 +55,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "interfaces/delays.h"
+#include "interfaces/platform.h"
 #include "core/state.h"
 #include "rtx/rtx.h"
 #include "core/chlist.h"
@@ -424,6 +425,21 @@ static void infoPacket(long long now)
     statusCap = INFO_MAX;
 
     field("bat", "%u", state.charge);
+#ifdef GIT_VERSION
+    {
+        const char *ver = GIT_VERSION;
+        if (strncmp(ver, "ultra62-", 8) == 0)
+            ver += 8;
+        else if (strncmp(ver, "super62-", 8) == 0)
+            ver += 8;
+        field("ver", "%s", ver);
+    }
+#endif
+    {
+        char crashBuf[80];
+        if (platform_lastCrash(crashBuf, sizeof(crashBuf)))
+            field("crash", "%s", crashBuf);
+    }
 #ifdef C62_PCLINK_CMD
     {
         static const char letters[] = "?FDMTN PYS";
@@ -1154,7 +1170,12 @@ static bool pixelPacket(long long now)
     p[n++] = (uint8_t)SCREEN_H;
     p[n++] = (uint8_t)npal;
     for (unsigned i = 0; i < npal; i++) {
+#ifdef TARGET_C62
+        /* Framebuffer stores big-endian RGB565; swap back to LE for PC Link */
+        put16(p + n, __builtin_bswap16(pal[i]));
+#else
         put16(p + n, pal[i]);
+#endif
         n += 2;
     }
     for (size_t i = 0; i < used;) {

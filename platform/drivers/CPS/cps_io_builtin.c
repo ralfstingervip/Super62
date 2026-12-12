@@ -134,12 +134,33 @@ int cps_readChannel(channel_t *channel, uint16_t pos)
         channel->txDcs = (c.toneFlags & CHLIST_TX_DCS) ? 1 : 0;
         channel->rxDcsInv = (c.toneFlags & CHLIST_RX_DCS_INV) ? 1 : 0;
         channel->txDcsInv = (c.toneFlags & CHLIST_TX_DCS_INV) ? 1 : 0;
+    } else if (c.mode == OPMODE_DMR) {
+        channel->dmr.txTg = (uint32_t)c.rxTone | ((uint32_t)c.txTone << 8)
+                          | ((uint32_t)c.toneFlags << 16);
+        uint8_t cc = c.reserved & 0x1fu;
+        if (cc >= 1u && cc <= 16u) {
+            channel->dmr.rxColorCode = (uint8_t)(cc - 1u);
+            channel->dmr.txColorCode = (uint8_t)(cc - 1u);
+            channel->dmr.txFlags |= DMR_CH_CC_SET;
+        }
+        uint8_t ts = (c.reserved >> 5) & 0x03u;
+        if (ts >= 1u && ts <= 2u) {
+            channel->dmr.dmr_timeslot = ts;
+            channel->dmr.txFlags |= DMR_CH_TS_SET;
+        }
+        if ((c.reserved & 0x80u) != 0u)
+            channel->dmr.txFlags |= DMR_CH_PRIVATE;
+    } else if (c.mode == OPMODE_NXDN) {
+        channel->nxdn.ran = c.rxTone;
+        channel->nxdn.txTg = (uint16_t)c.txTone | ((uint16_t)c.toneFlags << 8);
+        channel->nxdn.lcn = (uint16_t)c.reserved | ((uint16_t)c.extra << 8);
     } else if (c.mode == OPMODE_P25) {
         channel->p25.rxNac = (uint16_t)c.rxTone | ((uint16_t)c.txTone << 8);
         channel->p25.flags = c.toneFlags;
         channel->p25.siteIdx = c.reserved;
     } else if (c.mode == OPMODE_YSF) {
-        channel->ysf.rxDgId = (c.rxTone <= 99) ? c.rxTone : 0;
+        channel->ysf.rxDgId = (c.rxTone <= 99u) ? c.rxTone : 0u;
+        channel->ysf.txDgId = (c.txTone <= 100u) ? c.txTone : 0u;
     }
     strncpy(channel->name, c.name, sizeof(channel->name) - 1);
 #else

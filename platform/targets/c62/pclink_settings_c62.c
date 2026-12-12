@@ -15,6 +15,7 @@
  * Every value is checked against the menu's own range.
  */
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +37,8 @@
 #include "pclink_c62.h"
 
 enum kind {
-    NUMBER, /* min to max */
+    NUMBER, /* min to max (unsigned) */
+    SIGNED, /* min to max (signed int32) */
     ON,     /* 1 on, 0 off */
     SAVED,  /* a mode's bit in saveModes */
 };
@@ -45,8 +47,8 @@ enum kind {
 struct item {
     const char *key;
     uint8_t kind;
-    uint32_t min;
-    uint32_t max;
+    int32_t min;
+    int32_t max;
     uint8_t mode; /* SAVED: the OPMODE_ */
 };
 
@@ -59,6 +61,10 @@ static const struct item items[] = {
     { "diml", NUMBER, 0, DIM_LEVEL_MAX, 0 },
     { "bat", NUMBER, 0, 3, 0 },
 /* Radio: every mode */
+    { "tot", NUMBER, 0, 3, 0 },
+    { "bcl", NUMBER, 0, 2, 0 },
+    { "kbeep", ON, 0, 1, 0 },
+    { "ssnd", ON, 0, 1, 0 },
 #ifdef CONFIG_ROGER_BEEP
     { "tp", NUMBER, 0, TALK_PERMIT_STYLES - 1, 0 },
     { "rog", NUMBER, 0, ROGER_BEEP_STYLES - 1, 0 },
@@ -139,6 +145,16 @@ static const struct item items[] = {
 #ifdef CONFIG_YSF
     { "ydgid", NUMBER, 0, 99, 0 },
 #endif
+/* APRS */
+#ifdef CONFIG_APRS
+    { "assid", NUMBER, 0, 16, 0 },
+    { "amsg", NUMBER, 0, 5, 0 },
+    { "aint", NUMBER, 0, 4, 0 },
+    { "asym", NUMBER, 0, 7, 0 },
+    { "apath", NUMBER, 0, 4, 0 },
+    { "alat", SIGNED, -900000, 900000, 0 },
+    { "alon", SIGNED, -1800000, 1800000, 0 },
+#endif
     /* Accessibility */
     { "latch", ON, 0, 1, 0 },
     { "vp", NUMBER, vpNone, vpHigh, 0 },
@@ -147,12 +163,13 @@ static const struct item items[] = {
 
 #define ITEMS (sizeof(items) / sizeof(items[0]))
 
-/* Callsign and M17 meta text: printable, no tab (the link's separator) */
+/* Callsign, M17 meta text, APRS comment: printable, no tab */
 #define CALLSIGN_MAX (sizeof(((settings_t *)0)->callsign) - 1)
 #define META_MAX (sizeof(((settings_t *)0)->M17_meta_text) - 1)
+#define APRS_COMMENT_MAX (sizeof(((settings_t *)0)->aprsComment) - 1)
 
 /* The value of an item, from a copy of the settings */
-static uint32_t get(const settings_t *s, const struct item *it)
+static int32_t get(const settings_t *s, const struct item *it)
 {
     const char *k = it->key;
     if (it->kind == SAVED)
@@ -167,6 +184,14 @@ static uint32_t get(const settings_t *s, const struct item *it)
         return s->dimLevel;
     if (!strcmp(k, "bat"))
         return s->batteryStyle;
+    if (!strcmp(k, "tot"))
+        return s->txTimeout;
+    if (!strcmp(k, "bcl"))
+        return s->fmBcl;
+    if (!strcmp(k, "kbeep"))
+        return s->keyBeep;
+    if (!strcmp(k, "ssnd"))
+        return s->startupSoundOff;
     if (!strcmp(k, "sql"))
         return s->sqlLevel;
 #ifdef CONFIG_ROGER_BEEP
@@ -261,6 +286,22 @@ static uint32_t get(const settings_t *s, const struct item *it)
     if (!strcmp(k, "ydgid"))
         return s->ysfDgId;
 #endif
+#ifdef CONFIG_APRS
+    if (!strcmp(k, "assid"))
+        return s->aprsSsid;
+    if (!strcmp(k, "amsg"))
+        return s->aprsBeaconMsg;
+    if (!strcmp(k, "aint"))
+        return s->aprsBeaconInt;
+    if (!strcmp(k, "asym"))
+        return s->aprsSymbol;
+    if (!strcmp(k, "apath"))
+        return s->aprsPath;
+    if (!strcmp(k, "alat"))
+        return s->aprsLatE4;
+    if (!strcmp(k, "alon"))
+        return s->aprsLonE4;
+#endif
     if (!strcmp(k, "latch"))
         return s->macroMenuLatch;
     if (!strcmp(k, "vp"))
@@ -271,7 +312,7 @@ static uint32_t get(const settings_t *s, const struct item *it)
 }
 
 /* Set an item, the value already in its range; state_mutex held */
-static void set(settings_t *s, const struct item *it, uint32_t v)
+static void set(settings_t *s, const struct item *it, int32_t v)
 {
     const char *k = it->key;
     if (it->kind == SAVED) {
@@ -282,18 +323,26 @@ static void set(settings_t *s, const struct item *it, uint32_t v)
         return;
     }
     if (!strcmp(k, "bri"))
-        s->brightness = v;
+        s->brightness = (uint8_t)v;
     else if (!strcmp(k, "tmr"))
-        s->display_timer = v;
+        s->display_timer = (uint8_t)v;
     else if (!strcmp(k, "dimt"))
-        s->dimTimer = v;
+        s->dimTimer = (uint8_t)v;
     else if (!strcmp(k, "diml"))
         /* 0 is the default level; else at least the menu's lowest */
-        s->dimLevel = (v != 0 && v < DIM_LEVEL_MIN) ? DIM_LEVEL_MIN : v;
+        s->dimLevel = (v != 0 && v < DIM_LEVEL_MIN) ? DIM_LEVEL_MIN : (uint8_t)v;
     else if (!strcmp(k, "bat"))
-        s->batteryStyle = v;
+        s->batteryStyle = (uint8_t)v;
+    else if (!strcmp(k, "tot"))
+        s->txTimeout = (uint8_t)v;
+    else if (!strcmp(k, "bcl"))
+        s->fmBcl = (uint8_t)v;
+    else if (!strcmp(k, "kbeep"))
+        s->keyBeep = v ? 1u : 0u;
+    else if (!strcmp(k, "ssnd"))
+        s->startupSoundOff = v ? 1u : 0u;
     else if (!strcmp(k, "sql"))
-        s->sqlLevel = v;
+        s->sqlLevel = (uint8_t)v;
 #ifdef CONFIG_ROGER_BEEP
     else if (!strcmp(k, "tp"))
         s->talkPermit = v;
@@ -386,12 +435,28 @@ static void set(settings_t *s, const struct item *it, uint32_t v)
     else if (!strcmp(k, "ydgid"))
         s->ysfDgId = (uint8_t)v;
 #endif
+#ifdef CONFIG_APRS
+    else if (!strcmp(k, "assid"))
+        s->aprsSsid = (uint8_t)v;
+    else if (!strcmp(k, "amsg"))
+        s->aprsBeaconMsg = (uint8_t)v;
+    else if (!strcmp(k, "aint"))
+        s->aprsBeaconInt = (uint8_t)v;
+    else if (!strcmp(k, "asym"))
+        s->aprsSymbol = (uint8_t)v;
+    else if (!strcmp(k, "apath"))
+        s->aprsPath = (uint8_t)v;
+    else if (!strcmp(k, "alat"))
+        s->aprsLatE4 = v;
+    else if (!strcmp(k, "alon"))
+        s->aprsLonE4 = v;
+#endif
     else if (!strcmp(k, "latch"))
-        s->macroMenuLatch = v;
+        s->macroMenuLatch = v ? 1u : 0u;
     else if (!strcmp(k, "vp"))
-        s->vpLevel = (!vp_isLoaded() && v > vpBeep) ? vpBeep : v;
+        s->vpLevel = (!vp_isLoaded() && v > vpBeep) ? vpBeep : (uint8_t)v;
     else if (!strcmp(k, "phon"))
-        s->vpPhoneticSpell = v;
+        s->vpPhoneticSpell = v ? 1u : 0u;
 }
 
 size_t pclink_settingsText(char *buf, size_t cap)
@@ -403,11 +468,18 @@ size_t pclink_settingsText(char *buf, size_t cap)
 
     size_t n = 0;
     for (size_t i = 0; i < ITEMS && n < cap; i++) {
-        int w = snprintf(buf + n, cap - n, "%s%s=%lu", n ? "\t" : "",
-                         items[i].key, (unsigned long)get(&s, &items[i]));
+        int32_t val = get(&s, &items[i]);
+        int w;
+        if (items[i].kind == SIGNED) {
+            w = snprintf(buf + n, cap - n, "%s%s=%ld", n ? "\t" : "",
+                         items[i].key, (long)val);
+        } else {
+            w = snprintf(buf + n, cap - n, "%s%s=%lu", n ? "\t" : "",
+                         items[i].key, (unsigned long)(uint32_t)val);
+        }
         if (w < 0 || (size_t)w >= cap - n)
             return n;
-        n += w;
+        n += (size_t)w;
     }
 #ifdef CONFIG_M17
     s.callsign[CALLSIGN_MAX] = '\0';
@@ -415,7 +487,15 @@ size_t pclink_settingsText(char *buf, size_t cap)
     int w = snprintf(buf + n, cap - n, "\tcall=%s\tmeta=%s", s.callsign,
                      s.M17_meta_text);
     if (w > 0 && (size_t)w < cap - n)
-        n += w;
+        n += (size_t)w;
+#endif
+#ifdef CONFIG_APRS
+    s.aprsComment[APRS_COMMENT_MAX] = '\0';
+    {
+        int aw = snprintf(buf + n, cap - n, "\tacmt=%s", s.aprsComment);
+        if (aw > 0 && (size_t)aw < cap - n)
+            n += (size_t)aw;
+    }
 #endif
     return n;
 }
@@ -450,16 +530,42 @@ bool pclink_settingsSet(const char *key, const char *value)
         return true;
     }
 #endif
+#ifdef CONFIG_APRS
+    if (!strcmp(key, "acmt")) {
+        if (!textOk(value, APRS_COMMENT_MAX))
+            return false;
+        pthread_mutex_lock(&state_mutex);
+        memset(state.settings.aprsComment, 0, sizeof(state.settings.aprsComment));
+        memcpy(state.settings.aprsComment, value, strlen(value));
+        pthread_mutex_unlock(&state_mutex);
+        ui_settingsChanged();
+        return true;
+    }
+#endif
     for (size_t i = 0; i < ITEMS; i++) {
         if (strcmp(key, items[i].key))
             continue;
         char *end;
-        unsigned long v = strtoul(value, &end, 10);
-        if (end == value || *end != '\0' || v < items[i].min
-            || v > items[i].max)
-            return false;
+        int32_t val;
+        errno = 0;
+        if (items[i].kind == SIGNED) {
+            long sv = strtol(value, &end, 10);
+            if (errno != 0 || end == value || *end != '\0'
+                || sv < items[i].min || sv > items[i].max)
+                return false;
+            val = (int32_t)sv;
+        } else {
+            if (value[0] == '-')
+                return false;
+            unsigned long uv = strtoul(value, &end, 10);
+            if (errno != 0 || end == value || *end != '\0'
+                || uv < (unsigned long)items[i].min
+                || uv > (unsigned long)items[i].max)
+                return false;
+            val = (int32_t)uv;
+        }
         pthread_mutex_lock(&state_mutex);
-        set(&state.settings, &items[i], (uint32_t)v);
+        set(&state.settings, &items[i], val);
         pthread_mutex_unlock(&state_mutex);
         ui_settingsChanged();
         return true;

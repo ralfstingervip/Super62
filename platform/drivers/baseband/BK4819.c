@@ -132,7 +132,7 @@ uint8_t bk4819_int_get(const struct BK4819 *dev, bk4819_int_t interrupt)
 {
     if ((BK4819_readReg(dev, BK4819_REG_0C) & BIT(0x01)) == 0)
         return 0;
-    return BK4819_readReg(dev, BK4819_REG_02 & interrupt);
+    return (BK4819_readReg(dev, BK4819_REG_02) & interrupt) != 0;
 }
 
 void bk4819_int_enable(const struct BK4819 *dev, bk4819_int_t interrupt)
@@ -226,20 +226,8 @@ void bk4819_enable_ctcss2(const struct BK4819 *dev, uint16_t frequency)
 {
     uint16_t reg = BK4819_readReg(dev, BK4819_REG_51);
     reg |= BK4819_REG51_TX_CTCDSS_ENABLE | BK4819_REG51_CTCSCSS_MODE_SEL;
+    BK4819_writeReg(dev, BK4819_REG_51, reg);
     BK4819_writeReg(dev, BK4819_REG_07, frequency | BIT(13));
-}
-
-void bk4819_enable_tx_cdcss(const struct BK4819 *dev, uint8_t code_type,
-                            uint8_t bit_sel, uint32_t cdcss_code)
-{
-    BK4819_writeReg(dev, BK4819_REG_51,
-                    BK4819_REG51_TX_CTCDSS_ENABLE | BITV(code_type, 13)
-                        | BITV(bit_sel, 11)
-                        | BK4819_REG51_CTCDCSS_TX_GAIN1T(
-                            BK4819_CTCDCSS_TX_GAIN1));
-    BK4819_writeReg(dev, BK4819_REG_07, BITV(2, 13) | 0x0AD7);
-    BK4819_writeReg(dev, BK4819_REG_08, BIT(15) | ((cdcss_code >> 12) & 0XFFF));
-    BK4819_writeReg(dev, BK4819_REG_08, cdcss_code & 0XFFF);
 }
 
 void bk4819_disable_ctdcss(const struct BK4819 *dev)
@@ -254,37 +242,6 @@ uint16_t bk4819_get_ctcss(const struct BK4819 *dev)
     return BK4819_readReg(dev, BK4819_REG_0C) & BIT(10);
 }
 
-void bk4819_enable_vox(const struct BK4819 *dev, uint8_t delay_time,
-                       uint8_t interval_time, uint16_t threshold_on,
-                       uint16_t threshold_off)
-{
-    BK4819_writeReg(dev, BK4819_REG_31,
-                    BK4819_readReg(dev, BK4819_REG_31) | BIT(2));
-    BK4819_writeReg(dev, BK4819_REG_79,
-                    BITV(interval_time, 10) | threshold_off);
-    BK4819_writeReg(dev, BK4819_REG_46, threshold_on);
-}
-
-uint8_t bk4819_get_vox(const struct BK4819 *dev)
-{
-    return BK4819_readReg(dev, BK4819_REG_0C) & BIT(2);
-}
-
-void bk4819_set_Squelch(const struct BK4819 *dev, uint8_t RTSO, uint8_t RTSC,
-                        uint8_t ETSO, uint8_t ETSC, uint8_t GTSO, uint8_t GTSC)
-{
-    BK4819_writeReg(dev, BK4819_REG_78, (RTSO << 8) | RTSC);
-
-    // Only change threshold fields; preserve timing and reserved bits.
-    uint16_t value = BK4819_readReg(dev, BK4819_REG_4F);
-    BK4819_writeReg(dev, BK4819_REG_4F,
-                    (value & 0x8080) | ((ETSC & 0x7f) << 8) | (ETSO & 0x7f));
-    value = BK4819_readReg(dev, BK4819_REG_4D);
-    BK4819_writeReg(dev, BK4819_REG_4D, (value & 0xff00) | GTSC);
-    value = BK4819_readReg(dev, BK4819_REG_4E);
-    BK4819_writeReg(dev, BK4819_REG_4E, (value & 0xff00) | GTSO);
-}
-
 int16_t bk4819_get_rssi(const struct BK4819 *dev)
 {
     return ((BK4819_readReg(dev, BK4819_REG_67) & 0x01FF) / 2) - 160;
@@ -294,32 +251,6 @@ uint16_t bk4819_get_mic_level(const struct BK4819 *dev)
 {
     /* bits 6:0 of AF TX/RX Input Amplitude */
     return (BK4819_readReg(dev, 0x6f) & 0x7f) * 2;
-}
-
-void bk4819_enable_freq_scan(const struct BK4819 *dev, uint8_t scna_time)
-{
-    BK4819_writeReg(dev, BK4819_REG_32,
-                    BK4819_readReg(dev, BK4819_REG_32) | BITV(scna_time, 14));
-    BK4819_writeReg(dev, BK4819_REG_32,
-                    BK4819_readReg(dev, BK4819_REG_32) | 0x01);
-}
-
-void bk4819_disable_freq_scan(const struct BK4819 *dev)
-{
-    BK4819_writeReg(dev, BK4819_REG_32,
-                    BK4819_readReg(dev, BK4819_REG_32) & (~0x01));
-}
-
-uint8_t bk4819_get_scan_freq_flag(const struct BK4819 *dev)
-{
-    return BK4819_readReg(dev, BK4819_REG_0D) & BIT(15);
-}
-
-uint32_t bk4819_get_scan_freq(const struct BK4819 *dev)
-{
-    return ((BK4819_readReg(dev, BK4819_REG_0D) << 16)
-            | BK4819_readReg(dev, BK4819_REG_0E))
-         / 10;
 }
 
 void BK4819_SetAF(const struct BK4819 *dev, uint8_t AF)

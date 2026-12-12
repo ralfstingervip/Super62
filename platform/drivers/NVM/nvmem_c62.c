@@ -121,10 +121,13 @@ struct memchRecord {
      *   reserved[0]: bits 6..0 = enum opmode (0 -> legacy OPMODE_FM),
      *                bit 7     = MEMCH_M_RX_ONLY
      *   reserved[1..3]: mode-specific parameters:
-     *     DMR: [1] = rxColorCode | (txColorCode << 4), [2] = dmr_timeslot
-     *     P25: [1] = rxNac & 0xFF, [2] = (rxNac >> 8) & 0xFF, [3] = p25.flags
-     *     YSF: [1] = rxDgId
-     *     M17: [1] = rxCan | (txCan << 4)
+     *     DMR:  [1] = rxColorCode | (txColorCode << 4), [2] = dmr_timeslot,
+     *           rxTone/txTone/[3] = txTg (24-bit LE),
+     *           flags MEMCH_F_RX_TONE/TX_TONE/RX_DCS = DMR_CH_CC_SET/PRIVATE/TS_SET
+     *     NXDN: [1] = ran, [2..3] = txTg (16-bit LE), rxTone/txTone = lcn (16-bit LE)
+     *     P25:  [1] = rxNac & 0xFF, [2] = (rxNac >> 8) & 0xFF, [3] = p25.flags
+     *     YSF:  [1] = rxDgId, [2] = txDgId
+     *     M17:  [1] = rxCan | (txCan << 4)
      */
     uint8_t reserved[4];
 } __attribute__((packed));
@@ -154,7 +157,8 @@ BUILD_ASSERT(sizeof(struct memchHeader)
                  <= MEMCH_BANK_SIZE,
              "saved channel table larger than a bank");
 
-static struct memchRecord memTable[MEMCH_SLOTS];
+static struct memchRecord memTable[MEMCH_SLOTS]
+    __attribute__((section(".psram_section")));
 static uint32_t memSeq;
 static uint8_t memBank; /* Bank holding the current table */
 static bool memReady;
@@ -162,7 +166,8 @@ static K_MUTEX_DEFINE(memchMutex);
 
 static bool memchUsedLocked(uint16_t slot)
 {
-    return slot < MEMCH_SLOTS && (memTable[slot].flags & MEMCH_F_USED);
+    return memReady && slot < MEMCH_SLOTS
+        && (memTable[slot].flags & MEMCH_F_USED);
 }
 
 static void memchLoad(void)
@@ -303,6 +308,22 @@ bool memch_read(uint16_t slot, channel_t *ch)
             ch->dmr.rxColorCode = r->reserved[1] & 0x0f;
             ch->dmr.txColorCode = (r->reserved[1] >> 4) & 0x0f;
             ch->dmr.dmr_timeslot = r->reserved[2];
+            ch->dmr.txTg = (uint32_t)r->rxTone | ((uint32_t)r->txTone << 8)
+                         | ((uint32_t)r->reserved[3] << 16);
+            if (r->flags & MEMCH_F_RX_TONE)
+                ch->dmr.txFlags |= DMR_CH_CC_SET;
+            if (r->flags & MEMCH_F_TX_TONE)
+                ch->dmr.txFlags |= DMR_CH_PRIVATE;
+            if (r->flags & MEMCH_F_RX_DCS)
+                ch->dmr.txFlags |= DMR_CH_TS_SET;
+            if (ch->dmr.txFlags == 0u && r->reserved[2] != 0u)
+                ch->dmr.txFlags = DMR_CH_CC_SET | DMR_CH_TS_SET;
+            break;
+        case OPMODE_NXDN:
+            ch->nxdn.ran = r->reserved[1];
+            ch->nxdn.txTg = (uint16_t)r->reserved[2]
+                          | ((uint16_t)r->reserved[3] << 8);
+            ch->nxdn.lcn = (uint16_t)r->rxTone | ((uint16_t)r->txTone << 8);
             break;
         case OPMODE_M17:
             ch->m17.rxCan = r->reserved[1] & 0x0f;
@@ -316,6 +337,7 @@ bool memch_read(uint16_t slot, channel_t *ch)
             break;
         case OPMODE_YSF:
             ch->ysf.rxDgId = r->reserved[1];
+            ch->ysf.txDgId = r->reserved[2];
             break;
         default:
             break;
@@ -354,6 +376,22 @@ int memch_save(uint16_t slot, const channel_t *ch)
             r.reserved[1] = (uint8_t)((ch->dmr.rxColorCode & 0x0f)
                                       | ((ch->dmr.txColorCode & 0x0f) << 4));
             r.reserved[2] = ch->dmr.dmr_timeslot;
+            r.rxTone = (uint8_t)(ch->dmr.txTg & 0xffu);
+            r.txTone = (uint8_t)((ch->dmr.txTg >> 8) & 0xffu);
+            r.reserved[3] = (uint8_t)((ch->dmr.txTg >> 16) & 0xffu);
+            if (ch->dmr.txFlags & DMR_CH_CC_SET)
+                r.flags |= MEMCH_F_RX_TONE;
+            if (ch->dmr.txFlags & DMR_CH_PRIVATE)
+                r.flags |= MEMCH_F_TX_TONE;
+            if (ch->dmr.txFlags & DMR_CH_TS_SET)
+                r.flags |= MEMCH_F_RX_DCS;
+            break;
+        case OPMODE_NXDN:
+            r.reserved[1] = ch->nxdn.ran;
+            r.reserved[2] = (uint8_t)(ch->nxdn.txTg & 0xffu);
+            r.reserved[3] = (uint8_t)((ch->nxdn.txTg >> 8) & 0xffu);
+            r.rxTone = (uint8_t)(ch->nxdn.lcn & 0xffu);
+            r.txTone = (uint8_t)((ch->nxdn.lcn >> 8) & 0xffu);
             break;
         case OPMODE_M17:
             r.reserved[1] = (uint8_t)((ch->m17.rxCan & 0x0f)
@@ -366,6 +404,7 @@ int memch_save(uint16_t slot, const channel_t *ch)
             break;
         case OPMODE_YSF:
             r.reserved[1] = ch->ysf.rxDgId;
+            r.reserved[2] = ch->ysf.txDgId;
             break;
         default:
             break;

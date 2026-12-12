@@ -26,7 +26,8 @@
  * for the worker.
  */
 static K_MUTEX_DEFINE(board_mutex);
-static bool initialized;
+static volatile bool initialized;
+static volatile bool spk_route_on;
 static bool paths[3][3]; /* Active routes, by source and sink */
 /* Both device tables use one driver; the config selects capture or playback */
 static const bool input_config = true;
@@ -89,7 +90,15 @@ static void update_mux(enum AudioSource source)
         else
             radio_disableAfOutput();
     }
-    gpio_pin_set_dt(&speaker_enable, speaker);
+    spk_route_on = speaker;
+    gpio_pin_set_dt(&speaker_enable, speaker || csk6codec_beepActive());
+}
+
+void audio_c62_refreshSpeaker(void)
+{
+    if (!initialized)
+        return;
+    gpio_pin_set_dt(&speaker_enable, spk_route_on || csk6codec_beepActive());
 }
 
 void audio_init(void)

@@ -38,9 +38,22 @@ static const hwInfo_t hwInfo = {
 };
 
 // ADC
-#define ADC_RAW_CHARGING_THRESHOLD 2100
+#define ADC_RAW_CHARGING_HIGH  2150
+#define ADC_RAW_CHARGING_LOW   2000
+#define VBAT_SAMPLE_PERIOD_MS  20
+#define PWR_OFF_DEBOUNCE_COUNT 10
 static int32_t adc_vref = 0;
 static bool is_battery_charging = false;
+static uint16_t cached_vbat_mv = 0;
+static bool vbat_valid = false;
+static int64_t last_vbat_read_ms = 0;
+static uint8_t pwr_off_count = 0;
+
+/* crash_c62.c */
+extern void c62_wdtDisable(void);
+extern void c62_crashInit(void);
+
+static uint16_t read_vbat_raw(void);
 
 /**
  * Re-apply the ADC pin configuration, which the DSP firmware overwrites when
@@ -122,6 +135,13 @@ int c62_dspResult = -1;
 
 void platform_init_csk6()
 {
+    /*
+     * Disable AON watchdog immediately on boot (BEFORE the power-knob wait
+     * loop) so charging with the power knob off never reset-loops.
+     */
+    c62_wdtDisable();
+    c62_crashInit();
+
 #ifdef CONFIG_TETRA_LOG
     c62_tetraLogInit();
 #endif
@@ -148,10 +168,12 @@ void platform_init_csk6()
 
     /* C62 can boot with power button off when charging.
      * That's why we put a wait here until the power button is switched on.
+     * Use an unthrottled raw read so boot-on is instant.
      */
     do {
         sleepFor(0, 10);
-    } while (!platform_pwrButtonStatus());
+    } while (read_vbat_raw() <= 3000);
+    pwr_off_count = 0;
 
     // Enable keyboard backlight
     gpio_pin_set_dt(&led_keyboard, 1);
@@ -181,6 +203,8 @@ void platform_init_csk6()
 
 void platform_terminate()
 {
+    c62_wdtDisable();
+
     /*
      * C62 does not have a proper power on/off mechanism and the MCU is
      * always powered. Thus, for turn off, perform a system reset.
@@ -191,10 +215,10 @@ void platform_terminate()
 }
 
 /**
- * Read battery voltage using ADC2 on pin B08
- * @return: Battery voltage in millivolts (mV), or 0 on error
+ * Unthrottled ADC read for battery voltage (ADC2, B08) and charger detect
+ * (ADC1). Returns cached_vbat_mv on transient ADC read failure.
  */
-uint16_t platform_getVbat()
+static uint16_t read_vbat_raw(void)
 {
 #define ADC_NUM_CHANNELS 2
     static int16_t adc_raw_buffer[ADC_NUM_CHANNELS];
@@ -215,32 +239,51 @@ uint16_t platform_getVbat()
     int ret = adc_read(adc_dev, &sequence);
     if (ret < 0) {
         printk("Failed to read ADC: %d\n", ret);
-        return 0;
+        return cached_vbat_mv;
     }
 
-    if (adc_raw_buffer[0] > ADC_RAW_CHARGING_THRESHOLD) {
-        if (!is_battery_charging) {
-            is_battery_charging = true;
-            printk("\n** Charging started **\n");
-        }
-    } else {
-        if (is_battery_charging) {
-            is_battery_charging = false;
-            printk("\n** Charging stopped **\n");
-        }
+    if (!is_battery_charging && adc_raw_buffer[0] > ADC_RAW_CHARGING_HIGH) {
+        is_battery_charging = true;
+        printk("\n** Charging started **\n");
+    } else if (is_battery_charging
+               && adc_raw_buffer[0] < ADC_RAW_CHARGING_LOW) {
+        is_battery_charging = false;
+        printk("\n** Charging stopped **\n");
     }
 
     int32_t bat_det_value =
         adc_raw_buffer[1]
         - 2048; // Adjust for 11-bit ADC with bipolar range (-2048 to 2047)
-    adc_raw_to_millivolts(adc_vref, ADC_GAIN_1, 11 /* adb resolution */,
+    adc_raw_to_millivolts(adc_vref, ADC_GAIN_1, 11 /* adc resolution */,
                           &bat_det_value);
+    if (bat_det_value < 0)
+        bat_det_value = 0;
 
     // Adapt for voltage divider 200K and 100K
-    uint32_t battery_voltage_mv = bat_det_value * 3;
+    uint32_t battery_voltage_mv = (uint32_t)bat_det_value * 3u;
 
-    //printk("Battery: %d mV\n", battery_voltage_mv);
-    return (uint16_t)battery_voltage_mv;
+    cached_vbat_mv = (uint16_t)battery_voltage_mv;
+    vbat_valid = true;
+    last_vbat_read_ms = k_uptime_get();
+    return cached_vbat_mv;
+}
+
+/**
+ * Read battery voltage using ADC2 on pin B08, rate-limited to once per 20 ms.
+ * @return: Battery voltage in millivolts (mV)
+ */
+uint16_t platform_getVbat()
+{
+    int64_t now = k_uptime_get();
+    if (vbat_valid && (now - last_vbat_read_ms) < VBAT_SAMPLE_PERIOD_MS)
+        return cached_vbat_mv;
+
+    return read_vbat_raw();
+}
+
+bool platform_isCharging()
+{
+    return is_battery_charging;
 }
 
 uint8_t platform_getMicLevel()
@@ -280,11 +323,16 @@ bool platform_getPttStatus()
 bool platform_pwrButtonStatus()
 {
     /* Return true if battery voltage is above 3V.
-     * If a voltage lower than 3V would be used for comparison,
-     * the radio would take longer to detect the power off when
-     * the charger is connected.
-    */
-    return platform_getVbat() > 3000;
+     * Debounce power-off over PWR_OFF_DEBOUNCE_COUNT consecutive readings
+     * <= 3000 mV so a single transient ADC glitch cannot shut the radio down.
+     */
+    if (platform_getVbat() > 3000) {
+        pwr_off_count = 0;
+        return true;
+    }
+    if (pwr_off_count < PWR_OFF_DEBOUNCE_COUNT)
+        pwr_off_count++;
+    return pwr_off_count < PWR_OFF_DEBOUNCE_COUNT;
 }
 
 void platform_ledOn(led_t led)
@@ -323,16 +371,13 @@ void platform_ledOff(led_t led)
 
 void platform_beepStart(uint16_t freq)
 {
-    /*
-     * No BK4819 beeps: they come out of its AF output, which the speaker
-     * mux doesn't select, and BK4819_BeepStart() stops RX until the next
-     * retune.
-     */
-    (void)freq;
+    /* Mix beep directly in the CSK6 codec worker without disturbing RX audio */
+    csk6codec_beepStart(freq);
 }
 
 void platform_beepStop()
 {
+    csk6codec_beepStop();
 }
 
 const hwInfo_t *platform_getHwInfo()

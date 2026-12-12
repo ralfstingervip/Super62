@@ -8,6 +8,7 @@
 
 #include <hwconfig.h>
 #include <interfaces/nvmem.h>
+#include <interfaces/platform.h>
 #include <interfaces/radio.h>
 #include <interfaces/delays.h>
 #include <core/utils.h>
@@ -456,6 +457,30 @@ void radio_enableRx()
     radioStatus = RX;
 }
 
+/**
+ * Check whether freq lies within the hardware's permitted VHF or UHF TX band.
+ */
+static bool radio_txFreqAllowed(freq_t freq)
+{
+    const hwInfo_t *hw = platform_getHwInfo();
+    if (hw == NULL)
+        return false;
+
+    if (hw->vhf_band) {
+        freq_t lo = (freq_t)hw->vhf_minFreq * 1000000u;
+        freq_t hi = (freq_t)hw->vhf_maxFreq * 1000000u;
+        if (freq >= lo && freq <= hi)
+            return true;
+    }
+    if (hw->uhf_band) {
+        freq_t lo = (freq_t)hw->uhf_minFreq * 1000000u;
+        freq_t hi = (freq_t)hw->uhf_maxFreq * 1000000u;
+        if (freq >= lo && freq <= hi)
+            return true;
+    }
+    return false;
+}
+
 void radio_enableTx()
 {
     if (config->txDisable == 1 || radioMode == OPMODE_TETRA)
@@ -492,9 +517,10 @@ void radio_enableTx()
         return;
 #endif
 
-    if (config->txFrequency < 136000000 || config->txFrequency > 600000000) {
+    if (!radio_txFreqAllowed(config->txFrequency)) {
         if (radioStatus == TX)
             radio_disableRtx();
+        rtx_setTxRefuse(TX_REFUSE_BAND);
         return;
     }
 
@@ -944,6 +970,10 @@ void radio_setTxDtmf(uint16_t low, uint16_t high)
 
     uint16_t r30 = BK4819_readReg(&c62_bk4819, BK4819_REG_30);
     if (low == 0) {
+        if (tx1750Active) {
+            setTx1750(true);
+            return;
+        }
         BK4819_writeReg(&c62_bk4819, BK4819_REG_70, 0);
         /* Microphone ADC back on, AF TX unmuted */
         BK4819_writeReg(&c62_bk4819, BK4819_REG_30,

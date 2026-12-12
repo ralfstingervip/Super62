@@ -54,6 +54,11 @@ uint16_t platform_getVbat()
     return ((uint16_t)(voltage * 1000.0f));
 }
 
+bool platform_isCharging()
+{
+    return false;
+}
+
 uint8_t platform_getMicLevel()
 {
     float level = emulator_state.micLevel;

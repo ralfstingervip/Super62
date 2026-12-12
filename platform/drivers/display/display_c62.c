@@ -29,10 +29,6 @@ static struct display_buffer_descriptor displayBufDesc = {
     .pitch = CONFIG_SCREEN_WIDTH,
 };
 
-// Copy of the frame sent to the panel, filled before every transfer, so it
-// can live in PSRAM (not zeroed at boot) to save SRAM.
-__attribute__((section(".psram_section"))) static uint8_t shadowBuffer[FB_SIZE];
-
 void display_init()
 {
     LOG_INF("Display init");
@@ -74,32 +70,18 @@ void display_renderRows(uint8_t startRow, uint8_t endRow, void *fb)
         .pitch = CONFIG_SCREEN_WIDTH,
     };
 
-    // Calculate start position in buffer
+    // Calculate start position in buffer (already big-endian RGB565 on C62)
     size_t offset = startRow * rowSize;
     uint8_t *srcPtr = frameBuffer + offset;
 
-    // Copy data to shadow buffer with format conversion if needed
-    // This example assumes input buffer is already in RGB565 format
-    memcpy(shadowBuffer, srcPtr, rowSize * rowCount);
-
-    // Write to display
-    display_write(displayDev, 0, startRow, &bufDesc, shadowBuffer);
+    // Write directly from framebuffer (no shadow buffer copy)
+    display_write(displayDev, 0, startRow, &bufDesc, srcPtr);
 }
 
 void display_render(void *fb)
 {
-    uint16_t *frameBuffer = (uint16_t *)fb;
-    uint16_t *shadowBuffer16 = (uint16_t *)shadowBuffer;
-
-    // Process each 16-bit pixel
-    for (size_t i = 0; i < FB_SIZE / sizeof(uint16_t); i++) {
-        // Extract the 16-bit RGB565 value
-        // Store in shadow buffer with byte order swapped
-        // This fixes endianness issues which can cause color problems
-        shadowBuffer16[i] = __builtin_bswap16(frameBuffer[i]);
-    }
-
-    display_write(displayDev, 0, 0, &displayBufDesc, shadowBuffer);
+    /* Framebuffer is already stored in big-endian RGB565 panel order */
+    display_write(displayDev, 0, 0, &displayBufDesc, fb);
 }
 
 void display_setBacklightLevel(uint8_t level)
@@ -113,7 +95,7 @@ void display_setBacklightLevel(uint8_t level)
 
     if (level > 0) {
         // Apply non-linear mapping for better low-end brightness control
-        adjusted_brightness_percent = roundf(level * level / 105.0) + 5;
+        adjusted_brightness_percent = roundf(level * level / 105.0f) + 5;
     }
 
     uint32_t pulse_us = (period_us * adjusted_brightness_percent) / 100;

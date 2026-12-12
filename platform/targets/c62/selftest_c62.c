@@ -119,7 +119,7 @@ size_t selftest_run(struct selftestItem *items, size_t max)
         int bad = psramCheck();
         if (bad < 0)
             snprintf(it->value, sizeof(it->value), "%u KB ok",
-                     (unsigned)sizeof(psramTest));
+                     (unsigned)(sizeof(psramTest) / 1024));
         else
             snprintf(it->value, sizeof(it->value), "bad at %d", bad * 4);
         it->result = (bad < 0) ? SELFTEST_PASS : SELFTEST_FAIL;

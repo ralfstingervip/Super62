@@ -33,6 +33,7 @@ target_sources(app
     ${OPENRTX_ROOT}/platform/drivers/audio/csk6_codec.c
 
     ${OPENRTX_ROOT}/platform/targets/c62/platform.c
+    ${OPENRTX_ROOT}/platform/targets/c62/crash_c62.c
     ${OPENRTX_ROOT}/platform/targets/c62/hwconfig.c
     ${OPENRTX_ROOT}/platform/targets/c62/dsp.c
     ${OPENRTX_ROOT}/platform/targets/c62/lsf.c
@@ -582,6 +583,13 @@ target_include_directories(app
 )
 
 target_compile_definitions(app PRIVATE PLATFORM_C62)
+
+# C62-only integer printf wrap: saves ~13 KB flash (no %f/%e/%g in C62 code)
+zephyr_ld_options(
+  -Wl,--wrap=snprintf
+  -Wl,--wrap=vsnprintf
+  -Wl,--wrap=sprintf
+)
 
 #
 # DSP firmware, flashed separately at 0x100000 (dsp_firmware partition). The

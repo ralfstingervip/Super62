@@ -191,6 +191,20 @@ static volatile uint32_t spk_min_queued = UINT32_MAX; /* Samples */
 static volatile uint32_t spk_max_gap; /* Longest between writes, ms */
 static int64_t spk_last_write;
 static bool spk_written;              /* Since the playback started */
+/* Lock-free mixed speaker beep (SYS-03): 64-entry sine LUT, amplitude ~3000 */
+static const int16_t beep_sine[64] = {
+    0,     294,   585,   871,   1148,  1414,  1667,  1903,
+    2121,  2319,  2494,  2646,  2772,  2871,  2942,  2986,
+    3000,  2986,  2942,  2871,  2772,  2646,  2494,  2319,
+    2121,  1903,  1667,  1414,  1148,  871,   585,   294,
+    0,     -294,  -585,  -871,  -1148, -1414, -1667, -1903,
+    -2121, -2319, -2494, -2646, -2772, -2871, -2942, -2986,
+    -3000, -2986, -2942, -2871, -2772, -2646, -2494, -2319,
+    -2121, -1903, -1667, -1414, -1148, -871,  -585,  -294,
+};
+static volatile uint32_t beep_inc; /* Phase step in Q0.32 turns/sample (0=off) */
+static uint32_t beep_phase;        /* Worker-only phase accumulator */
+static bool beep_spk_active;       /* Worker-tracked beep speaker state */
 static struct k_thread worker;
 /*
  * In PSRAM, and large: the worker also runs the replay recording, fast copy,
@@ -430,11 +444,18 @@ fail:
 static void apply_routes(void)
 {
     bool capture = input_enabled[0] || input_enabled[1] || mic_monitor;
-    bool playback = false;
+    bool beep = __atomic_load_n(&beep_inc, __ATOMIC_ACQUIRE) != 0u;
+    bool playback = beep;
     for (unsigned int i = 0; i < 2; i++) {
         capture |= output_source[i] == SOURCE_MIC
                 || output_source[i] == SOURCE_RTX;
         playback |= output_enabled(i);
+    }
+    if (beep != beep_spk_active) {
+        beep_spk_active = beep;
+        if (!beep)
+            beep_phase = 0;
+        audio_c62_refreshSpeaker();
     }
     if (capture != capture_running) {
         if (capture) {
@@ -659,7 +680,8 @@ static int16_t output_sample(unsigned int channel)
  */
 static void play_frame(void)
 {
-    bool pending = false;
+    uint32_t binc = __atomic_load_n(&beep_inc, __ATOMIC_ACQUIRE);
+    bool pending = (binc != 0u);
     for (unsigned int i = 0; i < 2; i++) {
         struct endpoint *ep = &outputs[i].endpoint;
         pending |= outputs[i].fm_queue.count
@@ -705,7 +727,16 @@ static void play_frame(void)
         }
     }
     for (size_t n = 0; n < buffer.frameCount; n++) {
-        buffer.i16[2 * n] = output_sample(SINK_SPK);
+        int32_t spk = output_sample(SINK_SPK);
+        if (binc != 0u) {
+            spk += beep_sine[beep_phase >> 26];
+            beep_phase += binc;
+            if (spk > 32767)
+                spk = 32767;
+            else if (spk < -32768)
+                spk = -32768;
+        }
+        buffer.i16[2 * n] = (int16_t)spk;
         buffer.i16[2 * n + 1] = output_sample(SINK_RTX);
 #ifdef C62_PCLINK
         /* The speaker's sound to the PC link, averaged down to 8 kHz */
@@ -826,6 +857,9 @@ int csk6codec_init(void)
         output_source[i] = NO_SOURCE;
     }
     capture_running = playback_running = routes_dirty = false;
+    __atomic_store_n(&beep_inc, 0u, __ATOMIC_RELEASE);
+    beep_phase = 0;
+    beep_spk_active = false;
     state = STARTING;
     k_thread_create(&worker, worker_stack, K_THREAD_STACK_SIZEOF(worker_stack),
                     audio_worker, NULL, NULL, NULL, WORKER_PRIORITY, 0,
@@ -1087,4 +1121,25 @@ void csk6codec_speakerStats(uint32_t *underruns, uint32_t *minQueuedMs,
     *maxGapMs = spk_max_gap;
     spk_min_queued = UINT32_MAX;
     spk_max_gap = 0;
+}
+
+void csk6codec_beepStart(uint16_t freq)
+{
+    if (freq == 0u || state != RUNNING) {
+        csk6codec_beepStop();
+        return;
+    }
+    uint32_t inc = (uint32_t)(((uint64_t)freq << 32) / DSP_SAMPLE_RATE);
+    __atomic_store_n(&beep_inc, inc, __ATOMIC_RELEASE);
+    audio_c62_refreshSpeaker();
+}
+
+void csk6codec_beepStop(void)
+{
+    __atomic_store_n(&beep_inc, 0u, __ATOMIC_RELEASE);
+}
+
+bool csk6codec_beepActive(void)
+{
+    return __atomic_load_n(&beep_inc, __ATOMIC_ACQUIRE) != 0u;
 }

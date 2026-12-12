@@ -534,6 +534,10 @@ static void execute(char *cmd)
         pclink_settingsRequest();
         commands++;
 #ifdef CONFIG_APRS
+    } else if ((cmd[0] == 'A') && (cmd[1] == ' ')
+               && ((cmd[2] == '0') || (cmd[2] == '1')) && (cmd[3] == '\0')) {
+        ui_requestAprs(cmd[2] == '1');
+        commands++;
     } else if ((cmd[0] == 'x') && (cmd[1] == ' ')) {
         if (aprsTx(cmd + 2))
             commands++;

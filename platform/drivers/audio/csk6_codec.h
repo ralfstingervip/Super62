@@ -81,6 +81,23 @@ int csk6codec_initResult(void);
 void csk6codec_speakerStats(uint32_t *underruns, uint32_t *minQueuedMs,
                             uint32_t *maxGapMs);
 
+/**
+ * Start a continuous sine beep mixed directly into the speaker stream without
+ * requesting an audio path or muting RX audio.
+ *
+ * @param freq: tone frequency, Hz (0 stops the beep).
+ */
+void csk6codec_beepStart(uint16_t freq);
+
+/** Stop the mixed speaker beep. */
+void csk6codec_beepStop(void);
+
+/** @return true while a mixed speaker beep is active. */
+bool csk6codec_beepActive(void);
+
+/** Refresh speaker_enable GPIO for route or beep changes (audio_c62.c). */
+void audio_c62_refreshSpeaker(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -47,8 +47,8 @@ extern "C" {
 #define BK4819_REG51_AUTO_CDCSS_BW_MOD BIT(9)
 #define BK4819_REG51_AUTO_CTCSS_BW_MOD BIT(8)
 #define BK4819_REG51_CTCDCSS_TX_GAIN1T(x) BITV((x), 0)
-/* Calibrated CTCSS/CDCSS TX Gain1 tuning (~+-550-650 Hz FM deviation) */
-#define BK4819_CTCDCSS_TX_GAIN1 51U
+/* Calibrated CTCSS/CDCSS TX Gain1 tuning (~+-330 Hz NB / +-660 Hz WB) */
+#define BK4819_CTCDCSS_TX_GAIN1 72U
 
 #define BK4819_SCAN_FRE_TIME_2 0x00
 #define BK4819_SCAN_FRE_TIME_4 0x01
@@ -330,17 +330,6 @@ void bk4819_enable_rx_ctcss(const struct BK4819 *dev, uint16_t frequency);
 void bk4819_enable_ctcss2(const struct BK4819 *dev, uint16_t frequency);
 
 /**
- * @brief Disable all and enable CDCSS
- *
- * @param dev: pointer to device data.
- * @param code_type 0:positive code   1:negative code
- * @param bit_sel 0: 23bit          1:24bit
- * @param cdcss_code cdcss code
- */
-void bk4819_enable_tx_cdcss(const struct BK4819 *dev, uint8_t code_type,
-                            uint8_t bit_sel, uint32_t cdcss_code);
-
-/**
  * @brief Disable CTCSS/CDCSS
  *
  * @param dev: pointer to device data.
@@ -361,41 +350,6 @@ uint16_t bk4819_get_ctcss(const struct BK4819 *dev);
  * @param dev: pointer to device data.
  */
 void bk4819_SetFilterBandwidth(const struct BK4819 *dev, uint8_t bandwidth);
-
-/**
- * @brief Enable VOX
- *
- * @param dev: pointer to device data.
- * @param delay_time VOX = 0 detection delay, ~ 128 ms
- * @param interval_time VOX detection interval time
- * @param threshold_on  Voice amplitude threshold for VOX on
- * @param threshold_off Voice amplitude threshold for VOX off
- */
-void bk4819_enable_vox(const struct BK4819 *dev, uint8_t delay_time,
-                       uint8_t interval_time, uint16_t threshold_on,
-                       uint16_t threshold_off);
-
-/**
- * @brief Get VOX indicator
- *
- * @param dev: pointer to device data.
- * @return uint8_t
- */
-uint8_t bk4819_get_vox(const struct BK4819 *dev);
-
-/**
- * @brief Set squelch threshold
- *
- * @param dev: pointer to device data.
- * @param RTSO RSSI threshold for Squelch=1, 0.5dB/step
- * @param RTSC RSSI threshold for Squelch =0, 0.5dB/step
- * @param ETSO Ex-noise threshold for Squelch =1
- * @param ETSC Ex-noise threshold for Squelch =0
- * @param GTSO Glitch threshold for Squelch =1
- * @param GTSC Glitch threshold for Squelch =0
- */
-void bk4819_set_Squelch(const struct BK4819 *dev, uint8_t RTSO, uint8_t RTSC,
-                        uint8_t ETSO, uint8_t ETSC, uint8_t GTSO, uint8_t GTSC);
 
 /**
  * Set AF output mode.
@@ -430,40 +384,6 @@ int16_t bk4819_get_rssi(const struct BK4819 *dev);
  * @return microphone level.
  */
 uint16_t bk4819_get_mic_level(const struct BK4819 *dev);
-
-/**
- * @brief Scna frequency
- *
- * @param dev: pointer to device data.
- * @param scna_time BK4819_SCAN_FRE_TIME_2  0.2s
- *                     BK4819_SCAN_FRE_TIME_4  0.4s
- *                     BK4819_SCAN_FRE_TIME_8  0.8s
- *                     BK4819_SCAN_FRE_TIME_16 1.6s
- */
-void bk4819_enable_freq_scan(const struct BK4819 *dev, uint8_t scna_time);
-
-/**
- * @brief Disable scanning frequcny
- *
- * @param dev: pointer to device data.
- */
-void bk4819_disable_freq_scan(const struct BK4819 *dev);
-
-/**
- * @brief Get scanning freqency flag
- *
- * @param dev: pointer to device data.
- * @return uint8_t
- */
-uint8_t bk4819_get_scan_freq_flag(const struct BK4819 *dev);
-
-/**
- * @brief Get frequency
- *
- * @param dev: pointer to device data.
- * @return uint32_t
- */
-uint32_t bk4819_get_scan_freq(const struct BK4819 *dev);
 
 /**
  * Start the beeper.

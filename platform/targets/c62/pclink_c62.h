@@ -18,8 +18,8 @@ extern "C" {
 /*
  * PC link: what the radio plays and what it is receiving, sent to a computer
  * over the programming cable, the console UART's TX line, between the TETRA
- * log's lines (tetra_log_c62.c sends both). A page in the browser reads it
- * with Web Serial: jkzhou.ca/projects/c62/listen.
+ * log's lines (tetra_log_c62.c sends both). A browser monitor reads it over
+ * Web Serial (see docs/c62).
  *
  * The DSP core writes its own debug text to the same UART, byte by byte,
  * into the middle of whatever else is being sent. All that text is ASCII,
@@ -50,8 +50,8 @@ extern "C" {
  * lines ending in LF, starting with "@". The info's "ctl" field lists the
  * modes built in when the radio takes them, and "cmds" counts the ones
  * taken.
- *   @m <F|M|T|D|N|P|Y> change mode (FM, M17, TETRA, DMR, NXDN, P25, YSF),
- *                      as the mode key would; not while transmitting
+ *   @m <F|M|T|D|N|P|Y|S> change mode (FM, M17, TETRA, DMR, NXDN, P25, YSF,
+ *                        D-STAR), as the mode key would; not while transmitting
  *   @s <key> <value> change a setting, as the menus would, saved like one
  *                    (keys and ranges: pclink_settings_c62.c)
  *   @g               send the settings packet now
@@ -64,6 +64,7 @@ extern "C" {
  *   @k <keys> [l]    press keys as if by hand, together when joined with
  *                    "+" (side+0), held long with l: 0-9 star hash green
  *                    red up down side p1 p2
+ *   @A <1|0>         start or stop APRS mode (CONFIG_APRS)
  *   @x <base64>      an AX.25 frame without its FCS (at most 330 bytes),
  *                    for the APRS mode to transmit (CONFIG_APRS). Counted in
  *                    "cmds" when queued; the info's "ax" field gives the
