@@ -1,6 +1,7 @@
 {
-  "version": "Ultra 62 v2.0.1",
-  "updated": "2026-12-11",
+  "version": "Ultra 62 v2.1.0",
+  "updated": "2026-12-12",
+  "notes": "https://github.com/ralfstingervip/Ultra62/blob/main/scripts/c62/CHANGELOG.md",
   "burner": {
     "file": "burner_venus.bin",
     "size": 38724,
@@ -17,23 +18,23 @@
       "id": "full",
       "name": "Ultra 62 Full",
       "badge": "Recommended",
-      "tagline": "All Modes + Digital Voice + TX (incl. D-STAR & NXDN TX)",
-      "description": "FM, Band Scope, APRS RX/TX & Beacons, D-STAR RX/TX, P25 Phase 1 + Trunking + Voice/TX, YSF DN/VW + TX, DMR Voice/TX, NXDN48 Voice/TX, TETRA, M17, Dual-Watch, Range Scan, and On-Radio Channel Editor.",
+      "tagline": "All Modes + Digital Voice + TX (v2.1.0)",
+      "description": "FM (TOT/BCL/Monitor/Reverse), Band Scope, APRS Position Beacons & Message Inbox, D-STAR RX/TX + Reflector Quick-Link, P25 Phase 1 + Multi-System Trunking/Lockouts + Voice/TX, YSF DN/VW + TX DG-ID/Splits, DMR Voice/TX + Talker Alias/TG Filter, NXDN48 Voice/TX, TETRA + Ignore/Save, M17, Dual-Watch, Range Scan, Programmable P1/P2 Keys, and On-Radio Channel Editor.",
       "file": "ultra62-full.bin",
       "address": 0,
-      "size": 932152,
-      "md5": "44334d0cf0d01c81ba1871eee2c1418e"
+      "size": 944756,
+      "md5": "044cb49efaaa16d020ac3919bb6e2058"
     },
     {
       "id": "novoice",
       "name": "Ultra 62 No-Voice",
       "badge": "Patent-Free",
-      "tagline": "All Modes without AMBE/IMBE Vocoders",
-      "description": "FM, Band Scope, APRS RX/TX & Beacons, M17, TETRA, Dual-Watch, Range Scan, On-Radio Channel Editor, plus D-STAR, P25, YSF, DMR, and NXDN metadata without vocoder audio.",
+      "tagline": "All Modes without AMBE/IMBE Vocoders (v2.1.0)",
+      "description": "FM (TOT/BCL/Monitor/Reverse), Band Scope, APRS Position Beacons & Message Inbox, M17, TETRA + Ignore/Save, Dual-Watch, Range Scan, Programmable P1/P2 Keys, On-Radio Channel Editor, plus D-STAR, P25 Phase 1 (Multi-System Trunking/Lockouts), YSF, DMR (Talker Alias/TG Filter), and NXDN metadata without vocoder audio.",
       "file": "ultra62-novoice.bin",
       "address": 0,
-      "size": 616116,
-      "md5": "0a2477a543d02d00ab4ce00a3cf6da29"
+      "size": 623432,
+      "md5": "89854b95f07066d0b541b205a7d893b7"
     }
   ]
 }
