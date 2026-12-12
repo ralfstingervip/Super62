@@ -4,7 +4,7 @@
  - SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# Flashing Ultra 62 v2.0 on the Retevis C62
+# Flashing Ultra 62 v2.1 on the Retevis C62
 
 You can flash **Ultra 62** straight from your browser with the **Ultra 62
 Browser Suite** (no software to install), or from the command line with
@@ -12,16 +12,40 @@ Browser Suite** (no software to install), or from the command line with
 
 > **Always back up your radio's flash first.** The 4 MB flash holds per-unit
 > calibration at `0x3b0000` and is the only way back to the stock Retevis
-> firmware.
+> firmware. See **[CHANGELOG.md](CHANGELOG.md)** to check whether a new release
+> updates `dsp_firmware.bin` or the channel-list format.
+
+## USB Cable & Driver Links
+
+Standard 2-pin Kenwood K1 USB programming cables (Baofeng / Retevis) use one of
+these USB-UART bridge chips:
+
+- **WCH CH340 / CH341:** [WCH CH341SER Driver](https://www.wch-ic.com/downloads/CH341SER_EXE.html)
+- **Silicon Labs CP210x:** [CP210x VCP Drivers](https://www.silabs.com/developers/usb-to-uart-bridge-vcp-drivers)
+- **FTDI FT232:** [FTDI VCP Drivers](https://ftdichip.com/drivers/vcp-drivers/)
+- **Ubuntu / Debian Linux note:** If `/dev/ttyUSB0` disappears immediately after
+  plugging in a CH340 cable, remove the braille daemon (`sudo apt remove brltty`)
+  and add your user to `dialout` (`sudo usermod -aG dialout "$USER"`, then log
+  out and back in).
+
+## What an Update Keeps
+
+When you update Ultra 62 firmware (`0x000000`) later:
+- **Kept:** Saved settings and on-radio channels `M1–M200` (`0x2B0000`), your
+  custom channel list (`0x2C0000`, unless you flash a new `channels.bin`), and
+  per-unit factory RF calibration (`0x3B0000`).
+- **Auto-skipped in Browser Suite:** The Web Flasher checks the hardware MD5 of
+  each region before writing, so `dsp_firmware.bin` (`0x100000`) is
+  automatically skipped when already up to date (saving ~40 s).
 
 ## Option A: Ultra 62 Browser Suite (Recommended)
 
 Open **[ralfstingervip.github.io/Ultra62](https://ralfstingervip.github.io/Ultra62/)**
 in **Chrome** or **Edge** (Web Serial API required). The site has **3 simple tabs**:
 
-- **[Flash Radio (`#flash`)](https://ralfstingervip.github.io/Ultra62/#flash)** — Burn Mode guide, 4 MB stock backup/restore, and 1-click flash (`ultra62-full.bin`, `ultra62-novoice.bin`, or custom `.bin`).
-- **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)** — Visual table editor for FM, DMR, P25 (Conv & Trunked Sites), YSF, D-STAR, TETRA, NXDN, and M17 + talkgroup aliases; import/export `.h` or `.bin` and flash `channels.bin` (`0x2C0000`) in one click.
-- **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Ultra62/#monitor)** — Connect after booting normally for live 160×128 screen mirror, live speaker audio, quick mode buttons, virtual keypad, and call/APRS log.
+- **[Flash Radio (`#flash`)](https://ralfstingervip.github.io/Ultra62/#flash)** — Burn Mode guide, 4 MB stock & 64 KB settings/calibration backup/restore, and 1-click flash (`ultra62-full.bin`, `ultra62-novoice.bin`, or custom `.bin`).
+- **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)** — Visual table editor for FM, DMR, P25 (Conv & Trunked Sites), YSF, D-STAR, TETRA, NXDN, and M17 + talkgroup aliases; read from radio, import/export `.h`, `.bin`, CHIRP CSV, or RadioID CSV, and flash `channels.bin` (`0x2C0000`) in one click.
+- **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Ultra62/#monitor)** — Connect after booting normally for live 160×128 screen mirror, live speaker audio, Radio Settings editor, quick mode buttons, virtual keypad, and call/APRS log.
 
 ### Steps to Flash in the Browser
 
@@ -30,15 +54,16 @@ in **Chrome** or **Edge** (Web Serial API required). The site has **3 simple tab
    **off**, plug the cable all the way in, **hold the lower side key**, turn the
    radio **on**, hold for a second, then let go. The screen stays **dark**.
    *(Never press the main PTT while flashing — it shares the boot ROM's UART RX line.)*
-3. Click **Connect** and select your cable's serial port.
-4. Click **Backup Flash** first and save the 4 MB `backup.bin` somewhere safe
-   (cloud storage, USB stick).
-5. Re-enter burn mode, pick your firmware build (`ultra62-full.bin`,
+3. Click **Back Up Radio (4 MB)**, select your cable's serial port, and save the
+   4 MB `c62-backup-YYYY-MM-DD.bin` somewhere safe (cloud storage, USB stick).
+   *(For a quick ~10 s protection of calibration alone, you can also use
+   **Quick Calibration Backup (64 KB)** or **Back Up Settings & M1–M200 (64 KB)**.)*
+4. Re-enter burn mode, pick your firmware build (`ultra62-full.bin`,
    `ultra62-novoice.bin`, or a custom `.bin` — plus `dsp_firmware.bin` on your
-   first flash), and click **Flash**.
-6. *(Optional)* Open the **Channel Editor** tab to build or import your channel
+   first flash), and click **Connect & Flash Radio**.
+5. *(Optional)* Open the **Channel Editor** tab to build or import your channel
    list and flash `channels.bin` at `0x2C0000` in one click.
-7. Power the radio off and back on normally. You can then switch to the **Live
+6. Power the radio off and back on normally. You can then switch to the **Live
    Monitor** tab to mirror the screen and test audio right in your browser!
 
 ---
@@ -242,11 +267,13 @@ Then run through the checks in [FIRST_FLASH.md](FIRST_FLASH.md).
 
 ## Going back to the stock firmware
 
-Enter burn mode, then flash your 4 MB `backup.bin` back at `0x000000` (using
-the Web Flasher's **Restore Backup** option or `cskburn`):
+Enter burn mode, then flash your 4 MB `c62-backup-YYYY-MM-DD.bin` (or
+`backup.bin`) back at `0x000000` using the Web Flasher's **Restore Stock
+Backup** button (under *Need to restore a 4 MB stock backup?*, which also checks
+calibration MD5 at `0x3B0000`) or `cskburn`:
 
 ```bash
-cskburn -s PORT -C 6 -b 115200 -v --verify-all 0x000000 backup.bin
+cskburn -s PORT -C 6 -b 115200 -v --verify-all 0x000000 c62-backup-YYYY-MM-DD.bin
 ```
 
 (`.\cskburn.exe` on Windows). This restores the exact stock firmware and clears

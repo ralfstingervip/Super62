@@ -294,10 +294,14 @@ class _KissClient:
 
 
 class Bridge:
-    def __init__(self, port, baud=115200, serial_factory=None):
+    def __init__(self, port, baud=115200, serial_factory=None, autostart=True,
+                 autostart_interval=5.0):
         self.port = port
         self.baud = baud
         self.serial_factory = serial_factory
+        self.autostart = autostart
+        self.autostart_interval = autostart_interval
+        self._last_autostart_ts = 0.0
         self.ser = None
         self.ser_lock = threading.Lock()
         self.clients = []
@@ -308,6 +312,30 @@ class Bridge:
         self.info_cond = threading.Condition()
         self.stop_event = threading.Event()
         self._last_radio_summary = None
+
+    def _send_autostart(self, reason="connect"):
+        if not self.autostart:
+            return False
+        now = time.monotonic()
+        if (self._last_autostart_ts > 0.0
+                and (now - self._last_autostart_ts) < self.autostart_interval):
+            return False
+        with self.ser_lock:
+            ser = self.ser
+            if ser is None:
+                return False
+            try:
+                ser.write(b"@A 1\n")
+                if hasattr(ser, "flush"):
+                    ser.flush()
+            except Exception as exc:
+                print("[%s] APRS autostart write error: %s"
+                      % (timestamp(), exc), flush=True)
+                return False
+        self._last_autostart_ts = now
+        print("[%s] Starting APRS mode on radio (@A 1, %s); pass --no-autostart to disable"
+              % (timestamp(), reason), flush=True)
+        return True
 
     def _open_serial(self):
         if self.serial_factory is not None:
@@ -375,10 +403,12 @@ class Bridge:
                     self.ser = ser
                 reader.reset()
                 self.seq = None
+                self._last_autostart_ts = 0.0
                 if not first_connect:
                     print("[%s] Reconnected to %s" % (timestamp(), self.port),
                           flush=True)
                 first_connect = False
+                self._send_autostart("on connect")
 
             try:
                 with self.ser_lock:
@@ -439,6 +469,8 @@ class Bridge:
             print("[%s] Radio: aprs=%s freq=%s arx=%s atx=%s"
                   % (timestamp(), f.get("aprs", "?"), freq_s,
                      f.get("arx", "?"), f.get("atx", "?")), flush=True)
+        if f.get("aprs") == "0":
+            self._send_autostart("radio reported aprs=0")
         with self.info_cond:
             prev_axn = self.axn
             self.last_info = f
@@ -597,12 +629,13 @@ def selftest():
     text = tnc2(payload[4:])
     assert text.startswith("VK5URD-9>APRS,WIDE1-1*,WIDE2-1:!3455.00S"), text
 
-    # Bridge send_test_and_wait with mock serial (initial info -> @x -> ok info)
+    # Bridge send_test_and_wait with mock serial (autostart @A 1 -> initial info -> @x -> ok info)
     class FakeSerial:
-        def __init__(self):
+        def __init__(self, initial_aprs="1"):
             self.sent = []
             self.rx = bytearray(pclink_packet(
-                PCLINK_INFO, b"bat=80\taprs=1\taf=145175000\tax=\taxn=0"))
+                PCLINK_INFO,
+                ("bat=80\taprs=%s\taf=145175000\tax=\taxn=0" % initial_aprs).encode("ascii")))
             self.lock = threading.Lock()
             self.closed = False
 
@@ -618,8 +651,9 @@ def selftest():
         def write(self, data):
             with self.lock:
                 self.sent.append(data)
-                self.rx += pclink_packet(
-                    PCLINK_INFO, b"bat=80\taprs=1\taf=145175000\tax=ok\taxn=1")
+                if data.startswith(b"@x "):
+                    self.rx += pclink_packet(
+                        PCLINK_INFO, b"bat=80\taprs=1\taf=145175000\tax=ok\taxn=1")
 
         def flush(self):
             pass
@@ -628,15 +662,36 @@ def selftest():
             self.closed = True
 
     fake = FakeSerial()
-    br = Bridge("MOCK", 115200, serial_factory=lambda p, b: fake)
+    br = Bridge("MOCK", 115200, serial_factory=lambda p, b: fake, autostart=True)
     t = threading.Thread(target=br.radio_loop, daemon=True)
     t.start()
     try:
         assert br.send_test_and_wait(tframe, timeout=2.0) is True
-        assert fake.sent == [tx_line(tframe)], fake.sent
+        assert fake.sent == [b"@A 1\n", tx_line(tframe)], fake.sent
     finally:
         br.stop()
         t.join(timeout=1.0)
+
+    # Verify --no-autostart suppresses @A 1 and aprs=0 rate-limits autostart
+    fake_no = FakeSerial(initial_aprs="0")
+    br_no = Bridge("MOCK", 115200, serial_factory=lambda p, b: fake_no, autostart=False)
+    t_no = threading.Thread(target=br_no.radio_loop, daemon=True)
+    t_no.start()
+    try:
+        assert br_no.send_test_and_wait(tframe, timeout=2.0) is True
+        assert fake_no.sent == [tx_line(tframe)], fake_no.sent
+    finally:
+        br_no.stop()
+        t_no.join(timeout=1.0)
+
+    fake_auto = FakeSerial(initial_aprs="0")
+    br_auto = Bridge("MOCK", 115200, serial_factory=lambda p, b: fake_auto,
+                     autostart=True, autostart_interval=5.0)
+    br_auto.ser = fake_auto
+    br_auto.info(b"bat=80\taprs=0\taf=145175000")
+    br_auto.info(b"bat=80\taprs=0\taf=145175000")
+    assert fake_auto.sent == [b"@A 1\n"], fake_auto.sent
+    br_auto.ser = None
 
     # Stalled KISS client must not block received() or healthy RX-only clients
     class StalledSocket:
@@ -765,6 +820,8 @@ def main():
                     help="destination callsign for --send-test (default: APZ062)")
     ap.add_argument("--path", default="WIDE1-1",
                     help="comma-separated digi path for --send-test (default: WIDE1-1)")
+    ap.add_argument("--no-autostart", action="store_true",
+                    help="do not automatically send '@A 1' to start APRS mode on the radio")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
 
@@ -774,7 +831,7 @@ def main():
     if not args.port:
         ap.error("--port is required")
 
-    bridge = Bridge(args.port, args.baud)
+    bridge = Bridge(args.port, args.baud, autostart=not args.no_autostart)
     threading.Thread(target=bridge.radio_loop, daemon=True).start()
 
     if args.send_test:

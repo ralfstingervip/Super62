@@ -7,7 +7,8 @@
 /*
  * Example GMRS channel list: the 22 GMRS channels, the 8 repeater channels
  * and two channels of your own to change. Copy it, edit it, then build and
- * flash it next to the firmware (scripts/c62/README.md, section 6):
+ * flash it next to the firmware (see scripts/c62/README.md -> "Custom Channel
+ * Lists", or import directly in the Browser Channel Editor):
  *
  *     python3 scripts/chlist.py my_gmrs.h -o channels.bin
  *     cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all \

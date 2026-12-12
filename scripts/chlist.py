@@ -20,18 +20,16 @@ openrtx/include/protocols/TETRA/TetraIds.h:
                                                    # TF_PRIORITY(n)
     TETRA_LA(la, "Name")
     TETRA_ID_RANGE(first, last, "Run %u", base, TF(ID))
-    DMR_ID(id, "Name")                             # a DMR contact
-    DMR_CHANNEL("Name", frequency_hz, "key")       # "" for no key; then
-                                                   # RX_ONLY to not transmit
-    NXDN_CHANNEL("Name", frequency_hz)             # NXDN48, receive only;
-                                                   # then TX to transmit
+    DMR_ID(id, "Name" [, DMR_PRIVATE | DMR_BLOCK | DMR_PRIO(n)])
+    DMR_CHANNEL("Name", rx_hz, "key" [, tg [, cc [, ts]]][, PRIVATE][, TX|RX_ONLY])
+    NXDN_CHANNEL("Name", rx_hz [, tx_hz | +/-shift][, ran [, tg]][, LCN(n)][, TX|RX_ONLY])
     NXDN_ID(id, "Name")                            # an NXDN group or unit
-    P25_CHANNEL("Name", frequency_hz [, nac])      # P25 Phase 1 conventional
+    P25_CHANNEL("Name", rx_hz [, tx_hz | TX(tx_hz) | +/-shift][, nac][, TX|RX_ONLY])
     P25_SITE("Name", cc1_hz, cc2_hz, ...)          # P25 trunked site CCs
-    P25_TG(tgid, "Alias" [, P25_ALLOW | P25_BLOCK | P25_SAVE | P25_PRIORITY(n)])
+    P25_TG(tgid, "Alias" [, P25_ALLOW | P25_BLOCK | P25_SAVE | P25_PRIORITY(n)][, SYS(sysId)])
     P25_RID(rid, "Name")                           # P25 radio ID alias
-    YSF_CHANNEL("Name", frequency_hz [, dg_id])    # YSF (0..99 DG-ID)
-    DSTAR_CHANNEL("Name", frequency_hz [, TX | RX_ONLY]) # D-STAR DV
+    YSF_CHANNEL("Name", rx_hz [, tx_hz | TX(tx_hz) | +/-shift][, rx_dgid [, tx_dgid]][, TX|RX_ONLY])
+    DSTAR_CHANNEL("Name", rx_hz [, tx_hz | TX(tx_hz) | +/-shift][, TX | RX_ONLY])
 
 with C comments. CPS_CHANNEL channels are receive only, 25 kHz, without
 tones. FM_CHANNEL is an FM channel with all its settings: tx_hz the
@@ -106,6 +104,13 @@ MACROS = ("CPS_CHANNEL", "FM_CHANNEL", "TETRA_FILTER", "TETRA_ID",
           "P25_TG", "P25_RID", "YSF_CHANNEL", "DSTAR_CHANNEL")
 # NXDN names sit with the DMR ones, marked in the ID's top byte
 NXDN_NAME_FLAG = 1 << 24
+# Optional flags in top byte of DMR contact IDs (bits 25..31, core/chlist.h)
+DMR_PRIVATE = 0x02000000
+DMR_BLOCK = 0x04000000
+DMR_PRIO_SHIFT = 27
+DMR_PRIO_MASK = 0x78000000
+DMR_FLAGS_MASK = DMR_PRIVATE | DMR_BLOCK | DMR_PRIO_MASK
+DMR_SORT_MASK = 0x01FFFFFF
 # DMR contacts: an extension after the image (core/chlist.h)
 DMR_MAGIC = b"DMRC"
 DMR_VERSION = 2
@@ -121,6 +126,18 @@ P25_SAVE = 0x04
 P25_CH_SITE = 0x01
 P25_NO_SITE = 0xFF
 FORMAT_RE = re.compile(r"%(%|[0-]*\d{0,2}u|.?)")
+TX_WRAP_RE = re.compile(r"^\s*TX\s*\((.+)\)\s*$")
+LCN_WRAP_RE = re.compile(r"^\s*LCN\s*\((.+)\)\s*$")
+SYS_WRAP_RE = re.compile(r"^\s*SYS\s*\((.+)\)\s*$")
+
+
+def warn_band(freq_hz, line, label="frequency"):
+    """Warn (non-fatally) when a channel frequency lies outside C62 RX/TX bands."""
+    if not (137_000_000 <= freq_hz <= 174_000_000
+            or 400_000_000 <= freq_hz <= 480_000_000):
+        print(f"chlist: line {line}: warning: {label} {freq_hz / 1e6:.5f} MHz "
+              "is outside C62 bands (137-174 / 400-480 MHz)",
+              file=sys.stderr)
 
 
 class ListError(Exception):
@@ -248,14 +265,30 @@ def number(arg, line, filters=None):
                             f"priority 1 to {MAX_PRIORITY}")
         return str(n << 32)
 
+    def dmr_prio(m):
+        try:
+            n = int(m.group(1), 0)
+        except ValueError:
+            raise ListError(f"line {line}: DMR_PRIO({m.group(1)}): "
+                            f"priority 0 to {MAX_PRIORITY}")
+        if not 0 <= n <= MAX_PRIORITY:
+            raise ListError(f"line {line}: DMR_PRIO({m.group(1)}): "
+                            f"priority 0 to {MAX_PRIORITY}")
+        return str((n & 0xF) << DMR_PRIO_SHIFT)
+
     expr = re.sub(r"\b(?:TF|P25)_PRIORITY\s*\(\s*(\w+)\s*\)", prio, arg)
     if re.search(r"\b(?:TF|P25)_PRIORITY\b", expr):
         raise ListError(f"line {line}: priority needs a number, "
                         f"1 to {MAX_PRIORITY}")
+    expr = re.sub(r"\bDMR_PRIO\s*\(\s*(\w+)\s*\)", dmr_prio, expr)
+    if re.search(r"\bDMR_PRIO\b", expr):
+        raise ListError(f"line {line}: DMR_PRIO needs a number, "
+                        f"0 to {MAX_PRIORITY}")
     expr = re.sub(r"\bTF\s*\(\s*([A-Za-z_]\w*)\s*\)", tf, expr)
     names = dict(OPMODES, TF_EVERY=TF_EVERY, TF_ALARM=TF_ALARM,
                  TF_SAVE=TF_SAVE, P25_ALLOW=P25_ALLOW, P25_BLOCK=P25_BLOCK,
-                 P25_SAVE=P25_SAVE)
+                 P25_SAVE=P25_SAVE, DMR_PRIVATE=DMR_PRIVATE,
+                 DMR_BLOCK=DMR_BLOCK)
     expr = re.sub(r"\b(\d+|0[xX][0-9a-fA-F]+)[uUlL]*\b", r"\1", expr)
     try:
         tree = ast.parse(expr, mode="eval")
@@ -269,6 +302,11 @@ def number(arg, line, filters=None):
             return n.value
         if isinstance(n, ast.Name) and n.id in names:
             return names[n.id]
+        if isinstance(n, ast.UnaryOp):
+            if isinstance(n.op, ast.USub):
+                return -ev(n.operand)
+            if isinstance(n.op, ast.UAdd):
+                return +ev(n.operand)
         if isinstance(n, ast.BinOp):
             ops = {ast.BitOr: lambda a, b: a | b, ast.Add: lambda a, b: a + b,
                    ast.Sub: lambda a, b: a - b, ast.Mult: lambda a, b: a * b,
@@ -278,6 +316,22 @@ def number(arg, line, filters=None):
         raise ListError(f"line {line}: cannot read {arg}")
 
     return ev(tree)
+
+
+def parse_tx_freq(arg, rx_hz, line):
+    """Parse an absolute TX frequency or signed shift (+5000000 / -600000)."""
+    s = arg.strip()
+    m = TX_WRAP_RE.match(s)
+    if m:
+        s = m.group(1).strip()
+    val = number(s, line)
+    if s.startswith(("+", "-")):
+        tx = rx_hz + val
+    else:
+        tx = val
+    if not 1 <= tx < 1 << 32:
+        raise ListError(f"line {line}: bad TX frequency {arg}")
+    return tx
 
 
 def tone(arg, line):
@@ -332,25 +386,48 @@ def parse(text):
         if name == "P25_CHANNEL":
             pflags = RX_ONLY
             pargs = list(args)
-            if len(pargs) in (3, 4) and pargs[-1].strip() in ("TX", "RX_ONLY"):
+            if len(pargs) >= 3 and pargs[-1].strip() in ("TX", "RX_ONLY"):
                 pflags = 0 if pargs.pop().strip() == "TX" else RX_ONLY
-            if len(pargs) not in (2, 3):
-                raise ListError(f"line {line}: P25_CHANNEL takes 2 or 3 "
+            if len(pargs) < 2 or len(pargs) > 4:
+                raise ListError(f"line {line}: P25_CHANNEL takes 2 to 4 "
                                 "arguments (plus optional TX/RX_ONLY)")
             freq = number(pargs[1], line)
             if not 1 <= freq < 1 << 32:
                 raise ListError(f"line {line}: bad frequency {pargs[1]}")
+            tx_freq = freq
+            has_tx = False
             rx_nac = 0
-            if len(pargs) == 3:
-                nac = number(pargs[2], line)
-                if not 0 <= nac <= 0xFFF:
-                    raise ListError(f"line {line}: P25 NAC {pargs[2]}: "
-                                    "0 to 0xFFF")
-                rx_nac = nac + 1
-            channels.append((freq, freq, string(pargs[0], line),
+            has_nac = False
+            for extra_arg in pargs[2:]:
+                s_arg = extra_arg.strip()
+                if TX_WRAP_RE.match(s_arg) or s_arg.startswith(("+", "-")):
+                    if has_tx:
+                        raise ListError(f"line {line}: P25_CHANNEL TX specified twice")
+                    tx_freq = parse_tx_freq(s_arg, freq, line)
+                    has_tx = True
+                else:
+                    val = number(s_arg, line)
+                    if val > 0xFFF:
+                        if has_tx:
+                            raise ListError(f"line {line}: P25_CHANNEL TX specified twice")
+                        if not 1 <= val < 1 << 32:
+                            raise ListError(f"line {line}: bad TX frequency {extra_arg}")
+                        tx_freq = val
+                        has_tx = True
+                    else:
+                        if has_nac:
+                            raise ListError(f"line {line}: P25_CHANNEL NAC specified twice")
+                        if not 0 <= val <= 0xFFF:
+                            raise ListError(f"line {line}: P25 NAC {extra_arg}: 0 to 0xFFF")
+                        rx_nac = val + 1
+                        has_nac = True
+            warn_band(freq, line, "RX")
+            if tx_freq != freq:
+                warn_band(tx_freq, line, "TX")
+            channels.append((freq, tx_freq, string(pargs[0], line),
                              OPMODES["OPMODE_P25"], BW_12_5, pflags,
                              rx_nac & 0xFF, (rx_nac >> 8) & 0xFF, 0,
-                             P25_NO_SITE))
+                             P25_NO_SITE, 0))
             continue
         if name == "P25_SITE":
             if len(args) < 2 or len(args) > 17:
@@ -364,28 +441,44 @@ def parse(text):
                 freq = number(cc_arg, line)
                 if not 1 <= freq < 1 << 32:
                     raise ListError(f"line {line}: bad frequency {cc_arg}")
+                warn_band(freq, line, "P25 CC")
                 ccs.append(freq)
             site_idx = len(p25_sites)
             p25_sites.append((sname, ccs))
             channels.append((ccs[0], ccs[0], sname, OPMODES["OPMODE_P25"],
-                             BW_12_5, RX_ONLY, 0, 0, P25_CH_SITE, site_idx))
+                             BW_12_5, RX_ONLY, 0, 0, P25_CH_SITE, site_idx, 0))
             continue
         if name == "P25_TG":
-            if len(args) not in (2, 3):
-                raise ListError(f"line {line}: P25_TG takes 2 or 3 arguments")
+            if len(args) not in (2, 3, 4):
+                raise ListError(f"line {line}: P25_TG takes 2 to 4 arguments")
             tgid = number(args[0], line)
             if not 1 <= tgid <= 0xFFFF:
                 raise ListError(f"line {line}: P25 TG {args[0]}: 1 to 65535")
-            if tgid in p25_tgs:
-                raise ListError(f"line {line}: P25 TG {tgid} twice")
             alias = string(args[1], line)
-            v = number(args[2], line) if len(args) == 3 else 0
+            sys_id = 0
+            flag_args = []
+            for extra_arg in args[2:]:
+                sm = SYS_WRAP_RE.match(extra_arg)
+                if sm:
+                    sys_id = number(sm.group(1), line)
+                    if not 0 <= sys_id <= 0xFFFF:
+                        raise ListError(f"line {line}: P25 SYS {extra_arg}: 0 to 0xFFFF")
+                else:
+                    flag_args.append(extra_arg)
+            if len(flag_args) > 1:
+                raise ListError(f"line {line}: P25_TG unexpected extra argument {flag_args[1]}")
+            if (tgid, sys_id) in p25_tgs:
+                raise ListError(f"line {line}: P25 TG {tgid} (SYS 0x{sys_id:03X}) twice")
+            v = number(flag_args[0], line) if flag_args else 0
             low32 = v & 0xFFFFFFFF
             if low32 & ~(P25_ALLOW | P25_BLOCK | P25_SAVE):
-                raise ListError(f"line {line}: unknown P25_TG flags {args[2]}")
+                raise ListError(f"line {line}: unknown P25_TG flags {flag_args[0]}")
             tg_flags = low32 & 0xFF
+            if tg_flags & P25_SAVE:
+                print(f"chlist: line {line}: warning: P25_SAVE is reserved and "
+                      "not yet implemented in firmware", file=sys.stderr)
             prio = (v >> 32) & 0xFF
-            p25_tgs[tgid] = (alias, tg_flags, prio, 0, 0)
+            p25_tgs[(tgid, sys_id)] = (alias, tg_flags, prio, 0, sys_id)
             continue
         if name == "P25_RID":
             if len(args) != 2:
@@ -401,54 +494,198 @@ def parse(text):
         if name == "YSF_CHANNEL":
             yflags = RX_ONLY
             yargs = list(args)
-            if len(yargs) in (3, 4) and yargs[-1].strip() in ("TX", "RX_ONLY"):
+            if len(yargs) >= 3 and yargs[-1].strip() in ("TX", "RX_ONLY"):
                 yflags = 0 if yargs.pop().strip() == "TX" else RX_ONLY
-            if len(yargs) not in (2, 3):
-                raise ListError(f"line {line}: YSF_CHANNEL takes 2 or 3 "
+            if len(yargs) < 2 or len(yargs) > 5:
+                raise ListError(f"line {line}: YSF_CHANNEL takes 2 to 5 "
                                 "arguments (plus optional TX/RX_ONLY)")
             freq = number(yargs[1], line)
             if not 1 <= freq < 1 << 32:
                 raise ListError(f"line {line}: bad frequency {yargs[1]}")
+            tx_freq = freq
+            rest_args = yargs[2:]
+            if rest_args:
+                s0 = rest_args[0].strip()
+                if TX_WRAP_RE.match(s0) or s0.startswith(("+", "-")):
+                    tx_freq = parse_tx_freq(s0, freq, line)
+                    rest_args = rest_args[1:]
+                else:
+                    v0 = number(s0, line)
+                    if v0 >= 100_000_000:
+                        if not 1 <= v0 < 1 << 32:
+                            raise ListError(f"line {line}: bad TX frequency {s0}")
+                        tx_freq = v0
+                        rest_args = rest_args[1:]
+            if len(rest_args) > 2:
+                raise ListError(f"line {line}: YSF_CHANNEL has too many arguments")
             rx_dgid = 0
-            if len(yargs) == 3:
-                rx_dgid = number(yargs[2], line)
+            tx_dgid = 0
+            if len(rest_args) >= 1:
+                rx_dgid = number(rest_args[0], line)
                 if not 0 <= rx_dgid <= 99:
-                    raise ListError(f"line {line}: YSF DG-ID {yargs[2]}: "
-                                    "0 to 99")
-            channels.append((freq, freq, string(yargs[0], line),
+                    raise ListError(f"line {line}: YSF DG-ID {rest_args[0]}: 0 to 99")
+            if len(rest_args) >= 2:
+                tx_dgid = number(rest_args[1], line)
+                if not 0 <= tx_dgid <= 100:
+                    raise ListError(f"line {line}: YSF TX DG-ID {rest_args[1]}: "
+                                    "0 (settings) or 1..100 (DG 00..99)")
+            warn_band(freq, line, "RX")
+            if tx_freq != freq:
+                warn_band(tx_freq, line, "TX")
+            channels.append((freq, tx_freq, string(yargs[0], line),
                              OPMODES["OPMODE_YSF"], BW_12_5, yflags,
-                             rx_dgid, 0, 0, 0))
+                             rx_dgid, tx_dgid, 0, 0, 0))
             continue
 
         if name == "DSTAR_CHANNEL":
-            if len(args) not in (2, 3):
-                raise ListError(f"line {line}: DSTAR_CHANNEL takes 2 or 3 "
-                                "arguments")
-            freq = number(args[1], line)
-            if not 1 <= freq < 1 << 32:
-                raise ListError(f"line {line}: bad frequency {args[1]}")
             dflags = 0
-            if len(args) == 3:
-                tw = args[2].strip()
-                if tw not in ("TX", "RX_ONLY"):
-                    raise ListError(f"line {line}: {tw!r}: TX or RX_ONLY")
-                dflags = RX_ONLY if tw == "RX_ONLY" else 0
-            channels.append((freq, freq, string(args[0], line),
+            dargs = list(args)
+            if len(dargs) >= 3 and dargs[-1].strip() in ("TX", "RX_ONLY"):
+                dflags = RX_ONLY if dargs.pop().strip() == "RX_ONLY" else 0
+            if len(dargs) not in (2, 3):
+                raise ListError(f"line {line}: DSTAR_CHANNEL takes 2 or 3 "
+                                "arguments (plus optional TX/RX_ONLY)")
+            freq = number(dargs[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {dargs[1]}")
+            tx_freq = freq
+            if len(dargs) == 3:
+                tx_freq = parse_tx_freq(dargs[2], freq, line)
+            warn_band(freq, line, "RX")
+            if tx_freq != freq:
+                warn_band(tx_freq, line, "TX")
+            channels.append((freq, tx_freq, string(dargs[0], line),
                              OPMODES["OPMODE_DSTAR"], BW_12_5, dflags,
-                             0, 0, 0, 0))
+                             0, 0, 0, 0, 0))
+            continue
+
+        if name == "DMR_CHANNEL":
+            dargs = list(args)
+            tx_word = None
+            priv = False
+            while len(dargs) > 3 and dargs[-1].strip() in ("TX", "RX_ONLY", "PRIVATE", "DMR_PRIVATE"):
+                tok = dargs.pop().strip()
+                if tok in ("TX", "RX_ONLY"):
+                    tx_word = tok
+                else:
+                    priv = True
+            if len(dargs) < 3 or len(dargs) > 6:
+                raise ListError(f"line {line}: DMR_CHANNEL takes 3 to 6 "
+                                "arguments (plus optional PRIVATE, TX/RX_ONLY)")
+            freq = number(dargs[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {dargs[1]}")
+            key = string(dargs[2], line).decode()
+            if key:
+                if not re.fullmatch(r"[0-9A-Fa-f]{1,10}", key):
+                    raise ListError(f"line {line}: key {key!r}: 1 to 10 hex digits")
+                keys.append((len(channels), int(key, 16).to_bytes(5, "big")))
+            tx_tg = 0
+            cc_enc = 0
+            ts_enc = 0
+            if len(dargs) >= 4:
+                tx_tg = number(dargs[3], line)
+                if not 0 <= tx_tg <= 0xFFFFFF:
+                    raise ListError(f"line {line}: DMR TG {dargs[3]}: 0 to 16777215")
+            if len(dargs) >= 5:
+                cc = number(dargs[4], line)
+                if cc == -1:
+                    cc_enc = 0
+                elif 0 <= cc <= 15:
+                    cc_enc = cc + 1
+                else:
+                    raise ListError(f"line {line}: DMR CC {dargs[4]}: 0 to 15 (or -1 for settings)")
+            if len(dargs) >= 6:
+                ts_enc = number(dargs[5], line)
+                if not 0 <= ts_enc <= 2:
+                    raise ListError(f"line {line}: DMR TS {dargs[5]}: 0 (settings), 1, or 2")
+            res = (cc_enc & 0x1F) | ((ts_enc & 0x03) << 5) | (0x80 if priv else 0)
+            warn_band(freq, line, "RX")
+            channels.append((freq, freq, string(dargs[0], line),
+                             OPMODES["OPMODE_DMR"], BW_12_5,
+                             RX_ONLY if tx_word == "RX_ONLY" else 0,
+                             tx_tg & 0xFF, (tx_tg >> 8) & 0xFF,
+                             (tx_tg >> 16) & 0xFF, res, 0))
+            continue
+
+        if name == "NXDN_CHANNEL":
+            nargs = list(args)
+            nflags = RX_ONLY
+            lcn = 0
+            pos_args = []
+            if len(nargs) < 2:
+                raise ListError(f"line {line}: NXDN_CHANNEL needs at least 2 arguments")
+            pos_args.append(nargs[0])
+            pos_args.append(nargs[1])
+            for a in nargs[2:]:
+                sa = a.strip()
+                if sa in ("TX", "RX_ONLY"):
+                    nflags = 0 if sa == "TX" else RX_ONLY
+                elif LCN_WRAP_RE.match(sa):
+                    lcn = number(LCN_WRAP_RE.match(sa).group(1), line)
+                    if not 0 <= lcn <= 0xFFFF:
+                        raise ListError(f"line {line}: NXDN LCN {a}: 0 to 65535")
+                else:
+                    pos_args.append(a)
+            freq = number(pos_args[1], line)
+            if not 1 <= freq < 1 << 32:
+                raise ListError(f"line {line}: bad frequency {pos_args[1]}")
+            tx_freq = freq
+            rest_args = pos_args[2:]
+            if rest_args:
+                s0 = rest_args[0].strip()
+                if TX_WRAP_RE.match(s0) or s0.startswith(("+", "-")):
+                    tx_freq = parse_tx_freq(s0, freq, line)
+                    rest_args = rest_args[1:]
+                else:
+                    v0 = number(s0, line)
+                    if v0 >= 100_000_000:
+                        if not 1 <= v0 < 1 << 32:
+                            raise ListError(f"line {line}: bad TX frequency {s0}")
+                        tx_freq = v0
+                        rest_args = rest_args[1:]
+            if len(rest_args) > 2:
+                raise ListError(f"line {line}: NXDN_CHANNEL has too many arguments")
+            ran_enc = 0
+            tx_tg = 0
+            if len(rest_args) >= 1:
+                ran = number(rest_args[0], line)
+                if ran == -1:
+                    ran_enc = 0
+                elif 0 <= ran <= 63:
+                    ran_enc = ran + 1
+                else:
+                    raise ListError(f"line {line}: NXDN RAN {rest_args[0]}: 0 to 63 (or -1 for settings)")
+            if len(rest_args) >= 2:
+                tx_tg = number(rest_args[1], line)
+                if not 0 <= tx_tg <= 0xFFFF:
+                    raise ListError(f"line {line}: NXDN TG {rest_args[1]}: 0 to 65535")
+            warn_band(freq, line, "RX")
+            if tx_freq != freq:
+                warn_band(tx_freq, line, "TX")
+            channels.append((freq, tx_freq, string(pos_args[0], line),
+                             OPMODES["OPMODE_NXDN"], BW_12_5, nflags,
+                             ran_enc, tx_tg & 0xFF, (tx_tg >> 8) & 0xFF,
+                             lcn & 0xFF, (lcn >> 8) & 0xFF))
+            continue
+
+        if name == "DMR_ID":
+            if len(args) not in (2, 3):
+                raise ListError(f"line {line}: DMR_ID takes 2 or 3 arguments")
+            ident = number(args[0], line)
+            if not 1 <= ident < 1 << 24:
+                raise ListError(f"line {line}: DMR ID {args[0]}: 1 to 16777215")
+            if ident in dmr:
+                raise ListError(f"line {line}: DMR ID {ident} twice")
+            dflags = number(args[2], line) if len(args) == 3 else 0
+            if dflags & ~DMR_FLAGS_MASK:
+                raise ListError(f"line {line}: unknown DMR_ID flags {args[2]}")
+            dmr[ident] = (ident | dflags, string(args[1], line))
             continue
 
         want = {"CPS_CHANNEL": 3, "FM_CHANNEL": 6, "TETRA_FILTER": 2,
                 "TETRA_ID": 3, "TETRA_LA": 2, "TETRA_ID_RANGE": 5,
-                "DMR_ID": 2, "DMR_CHANNEL": 3, "NXDN_CHANNEL": 2,
                 "NXDN_ID": 2}[name]
-        # DMR and NXDN channels: TX or RX_ONLY may follow
-        tx_word = None
-        if name in ("DMR_CHANNEL", "NXDN_CHANNEL") and len(args) == want + 1:
-            tx_word = args[-1].strip()
-            if tx_word not in ("TX", "RX_ONLY"):
-                raise ListError(f"line {line}: {tx_word!r}: TX or RX_ONLY")
-            args = args[:-1]
         if len(args) != want:
             raise ListError(f"line {line}: {name} takes {want} arguments")
         if name == "CPS_CHANNEL":
@@ -458,9 +695,10 @@ def parse(text):
                 raise ListError(f"line {line}: unknown mode {args[2]}")
             if not 1 <= freq < 1 << 32:
                 raise ListError(f"line {line}: bad frequency {args[1]}")
+            warn_band(freq, line, "RX")
             res = P25_NO_SITE if mode == OPMODES["OPMODE_P25"] else 0
             channels.append((freq, freq, string(args[0], line), mode, BW_25,
-                             RX_ONLY, 0, 0, 0, res))
+                             RX_ONLY, 0, 0, 0, res, 0))
         elif name == "FM_CHANNEL":
             rx = number(args[1], line)
             tx = number(args[2], line)
@@ -476,10 +714,13 @@ def parse(text):
             txt, txd, txi = tone(args[5], line)
             tflags = ((RX_DCS if rxd else 0) | (TX_DCS if txd else 0)
                       | (RX_DCS_INV if rxi else 0) | (TX_DCS_INV if txi else 0))
+            warn_band(rx, line, "RX")
+            if tx:
+                warn_band(tx, line, "TX")
             channels.append((rx, tx if tx else rx, string(args[0], line),
                              OPMODES["OPMODE_FM"],
                              BW_12_5 if width == 12500 else BW_25,
-                             0 if tx else RX_ONLY, rxt, txt, tflags, 0))
+                             0 if tx else RX_ONLY, rxt, txt, tflags, 0, 0))
         elif name == "TETRA_ID":
             v = number(args[2], line, filters)
             ids.append((ssi(args[0], line), string(args[1], line),
@@ -498,42 +739,14 @@ def parse(text):
             v = number(args[4], line, filters)
             ranges.append((ssi(args[0], line), ssi(args[1], line), fmt,
                            number(args[3], line), v & 0xFFFFFFFF, v >> 32))
-        elif name == "DMR_CHANNEL":
-            freq = number(args[1], line)
-            if not 1 <= freq < 1 << 32:
-                raise ListError(f"line {line}: bad frequency {args[1]}")
-            key = string(args[2], line).decode()
-            if key:
-                if not re.fullmatch(r"[0-9A-Fa-f]{1,10}", key):
-                    raise ListError(f"line {line}: key {key!r}: 1 to 10 hex "
-                                    "digits")
-                keys.append((len(channels), int(key, 16).to_bytes(5, "big")))
-            channels.append((freq, freq, string(args[0], line),
-                             OPMODES["OPMODE_DMR"], BW_12_5,
-                             RX_ONLY if tx_word == "RX_ONLY" else 0, 0, 0, 0,
-                             0))
-        elif name == "NXDN_CHANNEL":
-            freq = number(args[1], line)
-            if not 1 <= freq < 1 << 32:
-                raise ListError(f"line {line}: bad frequency {args[1]}")
-            channels.append((freq, freq, string(args[0], line),
-                             OPMODES["OPMODE_NXDN"], BW_12_5,
-                             0 if tx_word == "TX" else RX_ONLY, 0, 0, 0, 0))
-        elif name == "DMR_ID":
-            ident = number(args[0], line)
-            if not 1 <= ident < 1 << 24:
-                raise ListError(f"line {line}: DMR ID {args[0]}: 1 to "
-                                f"16777215")
-            if ident in dmr:
-                raise ListError(f"line {line}: DMR ID {ident} twice")
-            dmr[ident] = string(args[1], line)
         elif name == "NXDN_ID":
             ident = number(args[0], line)
             if not 1 <= ident < 1 << 16:
                 raise ListError(f"line {line}: NXDN ID {args[0]}: 1 to 65535")
-            if ident | NXDN_NAME_FLAG in dmr:
+            key_id = ident | NXDN_NAME_FLAG
+            if key_id in dmr:
                 raise ListError(f"line {line}: NXDN ID {ident} twice")
-            dmr[ident | NXDN_NAME_FLAG] = string(args[1], line)
+            dmr[key_id] = (key_id, string(args[1], line))
 
     return (channels, filter_names, ids, las, ranges, (dmr, keys),
             (p25_tgs, p25_rids, p25_sites))
@@ -544,12 +757,16 @@ def build_dmr(dmr, keys):
     if not dmr and not keys:
         return b""
     strings, offsets, body = bytearray(), {}, bytearray()
-    for ident in sorted(dmr):
-        name = dmr[ident]
+    for sort_key in sorted(dmr, key=lambda k: k & DMR_SORT_MASK):
+        val = dmr[sort_key]
+        if isinstance(val, tuple):
+            ident_word, name = val
+        else:
+            ident_word, name = sort_key, val
         if name not in offsets:
             offsets[name] = len(strings)
             strings.extend(name + b"\0")
-        body += struct.pack("<II", ident, offsets[name])
+        body += struct.pack("<II", ident_word, offsets[name])
     for channel, key in keys:
         body += struct.pack("<HB5s", channel, DMR_KEY_ID, key)
     if not strings:
@@ -572,8 +789,9 @@ def build_p25(tgs, rids, sites):
             strings.extend(s + b"\0")
         return offsets[s]
 
-    for tgid in sorted(tgs):
-        alias, tg_flags, prio, nac, sys_id = tgs[tgid]
+    for key in sorted(tgs):
+        tgid = key[0] if isinstance(key, tuple) else key
+        alias, tg_flags, prio, nac, sys_id = tgs[key]
         body += struct.pack("<HBBIHH", tgid, tg_flags, prio, ref(alias),
                             nac, sys_id)
     for rid in sorted(rids):
@@ -605,9 +823,14 @@ def build(lists):
         return offsets[s]
 
     body = bytearray()
-    for rx, tx, name, mode, bw, flags, rxt, txt, tflags, res in channels:
-        body += struct.pack("<IIIBBBBBBBx", rx, tx, ref(name), mode, bw, flags,
-                            rxt, txt, tflags, res)
+    for ch in channels:
+        if len(ch) == 10:
+            rx, tx, name, mode, bw, flags, rxt, txt, tflags, res = ch
+            extra = 0
+        else:
+            rx, tx, name, mode, bw, flags, rxt, txt, tflags, res, extra = ch
+        body += struct.pack("<IIIBBBBBBBB", rx, tx, ref(name), mode, bw, flags,
+                            rxt, txt, tflags, res, extra)
     for name in filter_names:
         body += struct.pack("<I", ref(name))
     for ident, name, mask, prio in ids:
@@ -660,7 +883,7 @@ def show(data):
     fnames = ["All"]
     for i in range(nc):
         (rx, tx, name, mode, bw, flags, rxt, txt, tflags,
-         res) = struct.unpack_from("<IIIBBBBBBBx", data, at)
+         res, ch_extra) = struct.unpack_from("<IIIBBBBBBBB", data, at)
         at += 20
         extra = ""
         if mode == OPMODES["OPMODE_FM"]:
@@ -680,9 +903,37 @@ def show(data):
                 extra += " RX only"
             elif tx != rx:
                 extra += f" TX {tx / 1e6:.5f}"
-        elif mode in (OPMODES["OPMODE_DMR"], OPMODES["OPMODE_NXDN"],
-                      OPMODES["OPMODE_DSTAR"]):
-            extra = " RX only" if flags & RX_ONLY else " TX"
+        elif mode == OPMODES["OPMODE_DMR"]:
+            dmr_tg = rxt | (txt << 8) | (tflags << 16)
+            cc_enc = res & 0x1F
+            ts_enc = (res >> 5) & 0x03
+            if dmr_tg:
+                extra += f" TG {dmr_tg}"
+            if 1 <= cc_enc <= 16:
+                extra += f" CC {cc_enc - 1}"
+            if 1 <= ts_enc <= 2:
+                extra += f" TS{ts_enc}"
+            if res & 0x80:
+                extra += " PRIV"
+            extra += " RX only" if flags & RX_ONLY else " TX"
+        elif mode == OPMODES["OPMODE_NXDN"]:
+            tx_tg = txt | (tflags << 8)
+            lcn = res | (ch_extra << 8)
+            if 1 <= rxt <= 64:
+                extra += f" RAN {rxt - 1}"
+            if tx_tg:
+                extra += f" TG {tx_tg}"
+            if lcn:
+                extra += f" LCN {lcn}"
+            if flags & RX_ONLY:
+                extra += " RX only"
+            else:
+                extra += f" TX {tx / 1e6:.5f}" if tx != rx else " TX"
+        elif mode == OPMODES["OPMODE_DSTAR"]:
+            if flags & RX_ONLY:
+                extra = " RX only"
+            else:
+                extra = f" TX {tx / 1e6:.5f}" if tx != rx else " TX"
         elif mode == OPMODES["OPMODE_P25"]:
             rx_nac = rxt | (txt << 8)
             if tflags & P25_CH_SITE:
@@ -690,11 +941,19 @@ def show(data):
             else:
                 if rx_nac:
                     extra = f" NAC {rx_nac - 1:03X}"
-                extra += " RX only" if flags & RX_ONLY else " TX"
+                if flags & RX_ONLY:
+                    extra += " RX only"
+                else:
+                    extra += f" TX {tx / 1e6:.5f}" if tx != rx else " TX"
         elif mode == OPMODES["OPMODE_YSF"]:
             if rxt:
                 extra = f" DG-ID {rxt:02d}"
-            extra += " RX only" if flags & RX_ONLY else " TX"
+            if 1 <= txt <= 100:
+                extra += f" TX-DG {txt - 1:02d}"
+            if flags & RX_ONLY:
+                extra += " RX only"
+            else:
+                extra += f" TX {tx / 1e6:.5f}" if tx != rx else " TX"
         print(f"  {i + 1:3}. {s(name):16} {rx / 1e6:11.5f} "
               f"{MODE_NAMES.get(mode, mode)}{extra}")
     for i in range(nf):
@@ -745,7 +1004,19 @@ def show(data):
             ident, ref = struct.unpack_from("<II", data,
                                             ext + DMR_HEADER_SIZE + 8 * i)
             end = data.index(b"\0", names + ref)
-            print(f"  {ident & SSI_MASK:>9} {data[names + ref:end].decode()}")
+            fl = []
+            if ident & NXDN_NAME_FLAG:
+                fl.append("NXDN")
+            else:
+                if ident & DMR_PRIVATE:
+                    fl.append("private")
+                if ident & DMR_BLOCK:
+                    fl.append("block")
+                dprio = (ident & DMR_PRIO_MASK) >> DMR_PRIO_SHIFT
+                if dprio:
+                    fl.append(f"prio {dprio}")
+            fstr = f" [{', '.join(fl)}]" if fl else ""
+            print(f"  {ident & SSI_MASK:>9} {data[names + ref:end].decode()}{fstr}")
         ext += esize + (-esize % 4)
 
     if ext + P25_HEADER_SIZE <= len(data) and data[ext:ext + 4] == P25_MAGIC:
@@ -774,7 +1045,7 @@ def show(data):
 
         print(f"  P25X: {ntg} talkgroups, {nrid} radio IDs, {nsite} sites")
         for i in range(ntg):
-            tgid, tflags, prio, ref, _, _ = struct.unpack_from(
+            tgid, tflags, prio, ref, _, sys_id = struct.unpack_from(
                 "<HBBIHH", data, tgs_at + 12 * i)
             fl = []
             if tflags & P25_ALLOW:
@@ -785,6 +1056,8 @@ def show(data):
                 fl.append("save")
             if prio:
                 fl.append(f"prio {prio}")
+            if sys_id:
+                fl.append(f"SYS 0x{sys_id:03X}")
             print(f"  TG {tgid:>5} {ps(ref):24} {', '.join(fl)}")
         for i in range(nrid):
             rid, ref = struct.unpack_from("<II", data, rids_at + 8 * i)

@@ -16,8 +16,9 @@
  * above, which together match the eight frequencies RadioReference lists
  * for its underground site.
  *
- * An example of a full list. Build its image and flash it next to the
- * firmware (scripts/c62/README.md, section 6):
+ * An example of a full TETRA list. Build its image and flash it next to the
+ * firmware (see scripts/c62/README.md -> "Custom Channel Lists" and
+ * scripts/c62/TETRA.md):
  *
  *     python3 scripts/chlist.py scripts/c62/channels/ttc_tetra.h \
  *         -o channels.bin

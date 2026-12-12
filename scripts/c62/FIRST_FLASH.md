@@ -4,10 +4,33 @@
  - SPDX-License-Identifier: GPL-3.0-or-later
 -->
 
-# Ultra 62 v2.0 First-Flash Checklist
+# Ultra 62 v2.1 First-Flash Checklist
 
 A practical walk-through to verify your Retevis C62 after flashing **Ultra 62
-v2.0** for the first time.
+v2.1** for the first time.
+
+## First 10 Minutes (Quickstart)
+
+Just finished flashing? Do these 5 quick checks first:
+
+1. **Power on & Self test:** Turn the radio on normally — confirm the Ultra 62
+   splash screen, then open **Menu > Self test** and verify BK4819, `1080`,
+   PSRAM, DSP, Audio, and Battery are all **green**.
+2. **Set your callsign & IDs:** Open **Menu > Settings** (or connect the
+   **[Live Monitor](https://ralfstingervip.github.io/Ultra62/#monitor)** tab and
+   expand **Radio Settings**) to enter your callsign, DMR/P25/NXDN Radio ID,
+   and APRS SSID / Position.
+3. **Test FM & Band Scope:** Tune a known local FM repeater or NOAA/weather
+   frequency, then press **Side key + 0** from any mode to verify the live Band
+   Scope waterfall.
+4. **Cycle modes:** Hold **Side key + 5** (or use the Mode Picker) to verify
+   `FM → M17 → T → D → N → P → Y → S`.
+5. **Load your channels:** Open the
+   **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)**
+   tab, build or import a CHIRP CSV / `.h` channel list, and flash `0x2C0000`
+   in ~2 seconds.
+
+---
 
 Flash with either the **[Ultra 62 Browser Suite](https://ralfstingervip.github.io/Ultra62/)**
 (Chrome/Edge: `#flash`, `#channels`, `#monitor`) or `cskburn`
@@ -21,14 +44,14 @@ below PTT, **P1** = Torch, **P2** = Instant Replay.
 
 ## 0. Backup & Flash
 
-- [ ] **Back up the radio's 4 MB flash first** (**Flash Radio** tab → **Backup
-      Flash**, or
-      `cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --read 0x0:0x400000:backup.bin`).
-- [ ] Confirm `backup.bin` is exactly `4,194,304` bytes and save a copy off
-      your computer.
+- [ ] **Back up the radio's 4 MB flash first** (**Flash Radio** tab → **Back Up
+      Radio (4 MB)**, or
+      `cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --read 0x0:0x400000:c62-backup-YYYY-MM-DD.bin`).
+- [ ] Confirm `c62-backup-YYYY-MM-DD.bin` is exactly `4,194,304` bytes and save
+      a copy off your computer.
 - [ ] Flash `dsp_firmware.bin` at `0x100000` and `ultra62-full.bin` (or
-      `ultra62-novoice.bin`) at `0x000000` via **Flash Radio (`#flash`)** or
-      `cskburn`.
+      `ultra62-novoice.bin`) at `0x000000` via **Flash Radio (`#flash`)** →
+      **Connect & Flash Radio** or `cskburn`.
 - [ ] *(Optional)* Build and flash your multi-mode channel list at `0x2C0000`
       using the **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)**
       tab in one click, or via CLI:
@@ -39,12 +62,14 @@ below PTT, **P1** = Torch, **P2** = Instant Replay.
 
 - [ ] *(Optional)* Open **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Ultra62/#monitor)**
       in normal power-on mode for live 160×128 screen mirror, speaker audio,
-      virtual keypad, and call/APRS log — or capture the serial log via CLI:
+      Radio Settings editor, virtual keypad, and call/APRS log — or capture the
+      serial log via CLI:
 
       python3 Ultra62/scripts/c62_log.py -p /dev/ttyUSB0 -o first_flash.log
 
-To return to stock firmware at any time, enter burn mode and flash `backup.bin`
-at `0x000000`. Never press PTT while flashing.
+To return to stock firmware at any time, enter burn mode and click **Restore
+Stock Backup** (or flash `c62-backup-YYYY-MM-DD.bin` at `0x000000` with
+`cskburn`). Never press PTT while flashing.
 
 ## 1. Boot, Self Test & Basics
 
@@ -93,10 +118,10 @@ at `0x000000`. Never press PTT while flashing.
 - [ ] **Broadcast FM Radio**: **Menu > FM radio** tunes 87.5–108 MHz (hold
       **Up/Down** to seek).
 - [ ] **Band Scope (works from any mode)**:
-  - Open **Menu > Band scope**, set **Center**, **Bandwidth**, and **Step**,
-    then select **Start** (works from FM, P25, YSF, D-STAR, DMR, TETRA, NXDN,
-    or M17 — and restores your previous mode on exit). Or press **Side key + 0**
-    in FM.
+  - Press **Side key + 0** from any mode (FM, P25, YSF, D-STAR, DMR, TETRA,
+    NXDN, or M17), or open **Menu > Band scope**, set **Center**, **Bandwidth**,
+    and **Step**, then select **Start** (automatically restores your previous
+    mode on exit).
   - Bars and 16-color waterfall sweep across the span; **Up / Down** move the
     listen cursor; **\*** / **#** zoom in/out; **Green** tunes the VFO to the
     cursor.
@@ -112,7 +137,7 @@ at `0x000000`. Never press PTT while flashing.
       does not change with the volume knob.
 - [ ] On an active APRS frequency, decoded packets populate the heard list
       (callsign, age, packet type); press **Green** to inspect decoded position,
-      Mic-E, message, or telemetry details.
+      Mic-E, status, or message details (or check the on-radio **Inbox**).
 - [ ] **On-radio beacon** *(licensed amateur VHF/UHF frequencies only)*: press
       **#** on the APRS monitor screen to fire an immediate beacon without a PC.
 - [ ] *(Optional PC KISS bridge)* Connect the programming cable and run:

@@ -81,3 +81,6 @@ scripts/get_demod_log
 
 # OpenRTX Codeplugs
 *.rtxc
+
+# C62 live scope capture artifacts
+scripts/scope_captures/
