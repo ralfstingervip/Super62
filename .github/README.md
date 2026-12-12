@@ -11,8 +11,8 @@
 
 > **Ultra 62** — multi-mode firmware for the Retevis C62, forked from
 > [Super62](https://github.com/jkzh0u/Super62) / [OpenRTX](https://github.com/OpenRTX/OpenRTX).
-> **[One-Click Web Flasher](https://ralfstingervip.github.io/Ultra62/)** ·
-> **[GitHub Repo](https://github.com/ralfstingervip/Ultra62)** ·
+> **[One-Click Web Flasher](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)** ·
+> **[GitHub Repo](https://github.com/ralfstingervip/Retevis-C62-Ultra62)** ·
 > OpenRTX README: [README.md](../README.md) · Source: [scripts/c62/README.md](../scripts/c62/README.md)
 
 # Ultra 62 v2.1 — Multi-Mode Firmware for the Retevis C62
@@ -23,13 +23,13 @@ and analog transceiver/scanner — forked from
 [OpenRTX](https://github.com/OpenRTX/OpenRTX), and hardware-verified on the
 Retevis C62.
 
-> ### ⚡ [Ultra 62 Browser Suite — Flash, Edit Channels & Live Monitor](https://ralfstingervip.github.io/Ultra62/)
+> ### ⚡ [Ultra 62 Browser Suite — Flash, Edit Channels & Live Monitor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)
 > Everything runs right in **Chrome** or **Edge** (no software to install) across **3 simple tabs**:
-> 1. **[Flash Radio](https://ralfstingervip.github.io/Ultra62/#flash)** — Burn Mode guide, 4 MB stock & 64 KB settings/calibration backup/restore, and 1-click flash with automatic MD5 skip (`ultra62-full.bin`, `ultra62-novoice.bin`, or custom `.bin`).
-> 2. **[Channel Editor](https://ralfstingervip.github.io/Ultra62/#channels)** — Visual table editor for all 8 modes + talkgroup aliases; read from radio (`0x2C0000`), import/export `.h`, `.bin`, CHIRP CSV, or RadioID CSV, and flash in one click.
-> 3. **[Live Monitor](https://ralfstingervip.github.io/Ultra62/#monitor)** — Connect in normal power-on mode for live 160×128 screen mirror (+ PNG screenshot), 8 kHz speaker audio (+ WAV recording), live Radio Settings editor, virtual keypad, and call/APRS log.
+> 1. **[Flash Radio](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#flash)** — Burn Mode guide, 4 MB stock & 64 KB settings/calibration backup/restore, and 1-click flash with automatic MD5 skip (`ultra62-full.bin`, `ultra62-novoice.bin`, or custom `.bin`).
+> 2. **[Channel Editor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)** — Visual table editor for all 8 modes + talkgroup aliases; read from radio (`0x2C0000`), import/export `.h`, `.bin`, CHIRP CSV, or RadioID CSV, and flash in one click.
+> 3. **[Live Monitor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)** — Connect in normal power-on mode for live 160×128 screen mirror (+ PNG screenshot), 8 kHz speaker audio (+ WAV recording), live Radio Settings editor, virtual keypad, and call/APRS log.
 >
-> **[Releases](https://github.com/ralfstingervip/Ultra62/releases)** · **[Changelog](../scripts/c62/CHANGELOG.md)** · **[Flashing Guide](../scripts/c62/FLASHING.md)** · **[First-Flash Checklist](../scripts/c62/FIRST_FLASH.md)** · **[TETRA Manual](../scripts/c62/TETRA.md)** · **[Source Repo](https://github.com/ralfstingervip/Ultra62)**
+> **[Releases](https://github.com/ralfstingervip/Retevis-C62-Ultra62/releases)** · **[Changelog](../scripts/c62/CHANGELOG.md)** · **[Flashing Guide](../scripts/c62/FLASHING.md)** · **[First-Flash Checklist](../scripts/c62/FIRST_FLASH.md)** · **[TETRA Manual](../scripts/c62/TETRA.md)** · **[Source Repo](https://github.com/ralfstingervip/Retevis-C62-Ultra62)**
 
 ---
 
@@ -111,7 +111,7 @@ Retevis C62.
 - **3-Tab Browser Suite** — Flash firmware (`#flash`), edit & flash channel
   lists visually (`#channels`), or connect in normal mode for live 160×128
   screen mirror, speaker audio, virtual keypad, and call/APRS log (`#monitor`)
-  at **[ralfstingervip.github.io/Ultra62](https://ralfstingervip.github.io/Ultra62/)**.
+  at **[ralfstingervip.github.io/Retevis-C62-Ultra62](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)**.
 - **Settings Persistence & Custom Channel Lists** — Settings and active
   frequency/mode auto-save after 5 s; build channel lists visually in the
   Browser Channel Editor or with `scripts/chlist.py` (FM, DMR, P25
@@ -139,11 +139,11 @@ Retevis C62.
 
 ### 1. Browser Suite (Easiest — No Install)
 
-Open **[ralfstingervip.github.io/Ultra62](https://ralfstingervip.github.io/Ultra62/)**
+Open **[ralfstingervip.github.io/Retevis-C62-Ultra62](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)**
 in **Chrome** or **Edge**:
 
 1. Plug a 2-pin Kenwood USB programming cable into your computer.
-2. On the **[Flash Radio](https://ralfstingervip.github.io/Ultra62/#flash)** tab,
+2. On the **[Flash Radio](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#flash)** tab,
    put the C62 into **burn mode**: radio **off**, plug the cable firmly in,
    **hold the lower side key** (below PTT), turn the radio **on**, hold 1 s,
    then release. The screen stays **dark**. *(Never press PTT while flashing.)*
@@ -156,11 +156,11 @@ in **Chrome** or **Edge**:
    `dsp_firmware.bin` on your first flash — and click **Connect & Flash Radio**
    *(identical regions like DSP are automatically skipped via MD5)*.
 5. *(Optional)* Switch to the
-   **[Channel Editor](https://ralfstingervip.github.io/Ultra62/#channels)** tab
+   **[Channel Editor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)** tab
    to build a multi-mode channel table (or import `.h` / `.bin` / CHIRP CSV /
    RadioID CSV) and flash `channels.bin` (`0x2C0000`) in one click.
 6. Reboot normally and check **Menu > Self test** ([FIRST_FLASH.md](../scripts/c62/FIRST_FLASH.md)),
-   or open the **[Live Monitor](https://ralfstingervip.github.io/Ultra62/#monitor)**
+   or open the **[Live Monitor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)**
    tab to mirror the screen, listen to live audio, edit radio settings, and
    control the radio!
 
@@ -299,9 +299,9 @@ shortcut mode; press again to unlatch):
   radio via `@A 1`; pass `--no-autostart` to disable):
 
   ```bash
-  pip install -r Ultra62/scripts/requirements.txt
-  python3 Ultra62/scripts/c62_kiss.py --port /dev/ttyUSB0            # KISS-TCP on localhost:8001
-  python3 Ultra62/scripts/c62_kiss.py --port /dev/ttyUSB0 --monitor  # live TNC2 monitor
+  pip install -r Retevis-C62-Ultra62/scripts/requirements.txt
+  python3 Retevis-C62-Ultra62/scripts/c62_kiss.py --port /dev/ttyUSB0            # KISS-TCP on localhost:8001
+  python3 Retevis-C62-Ultra62/scripts/c62_kiss.py --port /dev/ttyUSB0 --monitor  # live TNC2 monitor
   ```
 
   TX uses CSMA (squelch-gated, 100 ms slots) and is restricted to amateur VHF/UHF
@@ -387,7 +387,7 @@ shortcut mode; press again to unlatch):
 
 | Tool | Purpose | Install / Run |
 |---|---|---|
-| **[Browser Suite](https://ralfstingervip.github.io/Ultra62/)** | Flash firmware, edit/read/flash channel lists, live screen/audio/settings monitor | Desktop Chrome or Edge (zero install) |
+| **[Browser Suite](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)** | Flash firmware, edit/read/flash channel lists, live screen/audio/settings monitor | Desktop Chrome or Edge (zero install) |
 | **`scripts/chlist.py`** | Compile `.h` channel lists into `channels.bin` (`0x2C0000`) or inspect with `--show` | Python 3 stdlib only (no extra packages) |
 | **`scripts/c62_kiss.py`** | APRS KISS-over-TCP bridge (`localhost:8001`) + TNC2 monitor + `--send-test` | `pip install -r scripts/requirements.txt` |
 | **`scripts/c62_log.py`** | Live timestamped serial receive log capture (115200 baud) | `pip install -r scripts/requirements.txt` |
@@ -401,8 +401,8 @@ shortcut mode; press again to unlatch):
 ## Prebuilt Firmware
 
 Ready-to-flash binaries are hosted on the
-**[Browser Suite](https://ralfstingervip.github.io/Ultra62/#flash)** and
-**[GitHub Releases](https://github.com/ralfstingervip/Ultra62/releases)**:
+**[Browser Suite](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#flash)** and
+**[GitHub Releases](https://github.com/ralfstingervip/Retevis-C62-Ultra62/releases)**:
 
 | Image | Voice Codecs & Digital TX | Best For |
 |---|---|---|
@@ -422,7 +422,7 @@ Channel lists live in their own flash partition (`0x2C0000`, up to 64 KB) so
 you can update channels and talkgroup aliases without reflashing the firmware.
 
 - **Easiest way:** Use the visual
-  **[Browser Channel Editor](https://ralfstingervip.github.io/Ultra62/#channels)**
+  **[Browser Channel Editor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)**
   to edit FM, DMR, P25 (Conv & Trunked Sites), YSF, D-STAR, TETRA, NXDN, and
   M17 channels + talkgroup aliases, import/export `.h` or `.bin`, and flash
   `channels.bin` (`0x2C0000`) in one click.
@@ -467,13 +467,13 @@ NXDN_ID(100, "Dispatch")
 Compile and inspect with Python 3 (no extra packages needed):
 
 ```bash
-python3 Ultra62/scripts/chlist.py my_channels.h -o channels.bin
-python3 Ultra62/scripts/chlist.py --show channels.bin
+python3 Retevis-C62-Ultra62/scripts/chlist.py my_channels.h -o channels.bin
+python3 Retevis-C62-Ultra62/scripts/chlist.py --show channels.bin
 ```
 
 Then flash `channels.bin` at `0x2C0000` via the
-**[Channel Editor](https://ralfstingervip.github.io/Ultra62/#channels)**,
-**[Flash Radio](https://ralfstingervip.github.io/Ultra62/#flash)** tab, or
+**[Channel Editor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)**,
+**[Flash Radio](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#flash)** tab, or
 `cskburn`.
 
 ---
@@ -485,10 +485,10 @@ bundles Zephyr SDK 0.16.8, `west`, CMake, Ninja, and Meson.
 
 ```bash
 mkdir c62-ws && cd c62-ws
-git clone https://github.com/ralfstingervip/Ultra62.git
+git clone https://github.com/ralfstingervip/Retevis-C62-Ultra62.git
 
 # Build the toolchain image once (~2 GB)
-docker build -t openrtx-c62 Ultra62/scripts/c62
+docker build -t openrtx-c62 Retevis-C62-Ultra62/scripts/c62
 
 # Default patent-free build (downloads ListenAI Zephyr fork on first run)
 docker run --rm -it --user "$(id -u):$(id -g)" \
@@ -504,18 +504,18 @@ docker run --rm -it --user "$(id -u):$(id -g)" \
     -DC62_DSTAR_VOICE=ON -DC62_DSTAR_TX=ON
 ```
 
-Outputs are written to `Ultra62/build_c62/zephyr/`:
+Outputs are written to `Retevis-C62-Ultra62/build_c62/zephyr/`:
 
 | File | Flash at |
 |---|---|
-| `Ultra62/build_c62/zephyr/zephyr.bin` | `0x000000` |
-| `Ultra62/build_c62/zephyr/dsp_firmware.bin` | `0x100000` |
-| `Ultra62/build_c62/zephyr/channels.bin` *(when `-DC62_CHANNELS=` is set)* | `0x2c0000` |
+| `Retevis-C62-Ultra62/build_c62/zephyr/zephyr.bin` | `0x000000` |
+| `Retevis-C62-Ultra62/build_c62/zephyr/dsp_firmware.bin` | `0x100000` |
+| `Retevis-C62-Ultra62/build_c62/zephyr/channels.bin` *(when `-DC62_CHANNELS=` is set)* | `0x2c0000` |
 
 ### CMake Build Options
 
 CMake caches options in `build_c62`. Pass an option again to change it, or
-delete `Ultra62/build_c62` for a clean build.
+delete `Retevis-C62-Ultra62/build_c62` for a clean build.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -560,7 +560,7 @@ delete `Ultra62/build_c62` for a clean build.
 Ultra 62 is licensed under **GPL-3.0-or-later** and stands on the shoulders of
 an incredible open-source radio community:
 
-- **RSV ([ralfstingervip](https://github.com/ralfstingervip/Ultra62))** — Ultra
+- **RSV ([ralfstingervip](https://github.com/ralfstingervip/Retevis-C62-Ultra62))** — Ultra
   62 firmware, D-STAR DV RX/TX, P25 Phase 1 conventional/trunked RX & TX, YSF
   DN/VW RX & DN TX, APRS AFSK/AX.25 + standalone beacons & KISS-TCP bridge,
   Band Scope upgrades, Dual-Watch, Custom Range Scanner, On-Radio Channel

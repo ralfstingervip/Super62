@@ -211,12 +211,12 @@ retains the most recent **64 KB** of log history in PSRAM
 log later:
 
 ```bash
-pip install -r Ultra62/scripts/requirements.txt
-python3 Ultra62/scripts/c62_log.py -p /dev/ttyUSB0 -o ride.log
+pip install -r Retevis-C62-Ultra62/scripts/requirements.txt
+python3 Retevis-C62-Ultra62/scripts/c62_log.py -p /dev/ttyUSB0 -o ride.log
 ```
 
 You can also view and export the live log in Chrome/Edge via the
-**[Live Monitor](https://ralfstingervip.github.io/Ultra62/#monitor)** tab.
+**[Live Monitor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)** tab.
 Stored log lines are cleared on power off.
 
 ---
@@ -224,7 +224,7 @@ Stored log lines are cleared on power off.
 ## Channel Lists, Talkgroup Filters & TTC Example
 
 Add TETRA carriers, filters, talkgroup aliases, numbering-plan ranges, and
-location areas in the **[Channel Editor](https://ralfstingervip.github.io/Ultra62/#channels)**
+location areas in the **[Channel Editor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)**
 or a `.h` channel list compiled with `scripts/chlist.py`:
 
 ```c

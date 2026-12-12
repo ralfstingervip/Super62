@@ -32,8 +32,8 @@ NOTE = """<!--
 
 > **Ultra 62** — multi-mode firmware for the Retevis C62, forked from
 > [Super62](https://github.com/jkzh0u/Super62) / [OpenRTX](https://github.com/OpenRTX/OpenRTX).
-> **[One-Click Web Flasher](https://ralfstingervip.github.io/Ultra62/)** ·
-> **[GitHub Repo](https://github.com/ralfstingervip/Ultra62)** ·
+> **[One-Click Web Flasher](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)** ·
+> **[GitHub Repo](https://github.com/ralfstingervip/Retevis-C62-Ultra62)** ·
 > OpenRTX README: [README.md](../README.md) · Source: [scripts/c62/README.md](../scripts/c62/README.md)
 
 """

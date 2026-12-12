@@ -40,12 +40,12 @@ When you update Ultra 62 firmware (`0x000000`) later:
 
 ## Option A: Ultra 62 Browser Suite (Recommended)
 
-Open **[ralfstingervip.github.io/Ultra62](https://ralfstingervip.github.io/Ultra62/)**
+Open **[ralfstingervip.github.io/Retevis-C62-Ultra62](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)**
 in **Chrome** or **Edge** (Web Serial API required). The site has **3 simple tabs**:
 
-- **[Flash Radio (`#flash`)](https://ralfstingervip.github.io/Ultra62/#flash)** — Burn Mode guide, 4 MB stock & 64 KB settings/calibration backup/restore, and 1-click flash (`ultra62-full.bin`, `ultra62-novoice.bin`, or custom `.bin`).
-- **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)** — Visual table editor for FM, DMR, P25 (Conv & Trunked Sites), YSF, D-STAR, TETRA, NXDN, and M17 + talkgroup aliases; read from radio, import/export `.h`, `.bin`, CHIRP CSV, or RadioID CSV, and flash `channels.bin` (`0x2C0000`) in one click.
-- **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Ultra62/#monitor)** — Connect after booting normally for live 160×128 screen mirror, live speaker audio, Radio Settings editor, quick mode buttons, virtual keypad, and call/APRS log.
+- **[Flash Radio (`#flash`)](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#flash)** — Burn Mode guide, 4 MB stock & 64 KB settings/calibration backup/restore, and 1-click flash (`ultra62-full.bin`, `ultra62-novoice.bin`, or custom `.bin`).
+- **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)** — Visual table editor for FM, DMR, P25 (Conv & Trunked Sites), YSF, D-STAR, TETRA, NXDN, and M17 + talkgroup aliases; read from radio, import/export `.h`, `.bin`, CHIRP CSV, or RadioID CSV, and flash `channels.bin` (`0x2C0000`) in one click.
+- **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)** — Connect after booting normally for live 160×128 screen mirror, live speaker audio, Radio Settings editor, quick mode buttons, virtual keypad, and call/APRS log.
 
 ### Steps to Flash in the Browser
 
@@ -78,7 +78,7 @@ build, or don't have a Web Serial browser handy.
 - **A USB programming cable with a 2-pin Kenwood plug** (the standard Baofeng /
   Retevis K1 cable — CH340, FTDI, CP210x, or Prolific).
 - **The firmware files.** Download them from
-  [GitHub Releases](https://github.com/ralfstingervip/Ultra62/releases), or
+  [GitHub Releases](https://github.com/ralfstingervip/Retevis-C62-Ultra62/releases), or
   build them locally with Docker (`README.md`, Build with Docker), which puts
   outputs in `Ultra62/build_c62/zephyr/`:
 
@@ -252,13 +252,13 @@ radio into Ultra 62.
 Turn the radio on normally (without holding the side key). You should see the
 Ultra 62 splash screen and hear the startup tone, then land on the main screen.
 Open **Menu > Self test** to verify every hardware subsystem, connect to the
-**[Live Monitor](https://ralfstingervip.github.io/Ultra62/#monitor)** tab in
+**[Live Monitor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)** tab in
 Chrome/Edge for screen mirror + live audio, or watch the live serial log over
 the same cable at 115200 baud:
 
 ```bash
 pip install pyserial
-python3 Ultra62/scripts/c62_log.py -p PORT -o first.log
+python3 Retevis-C62-Ultra62/scripts/c62_log.py -p PORT -o first.log
 ```
 
 Then run through the checks in [FIRST_FLASH.md](FIRST_FLASH.md).
@@ -293,4 +293,4 @@ the Ultra 62 channel list and saved settings.
 
 Save the full output of any failed command (`2>&1 | tee flash.log` on
 macOS/Linux, or `*> flash.log` in PowerShell) if you need to report an issue at
-[github.com/ralfstingervip/Ultra62/issues](https://github.com/ralfstingervip/Ultra62/issues).
+[github.com/ralfstingervip/Retevis-C62-Ultra62/issues](https://github.com/ralfstingervip/Retevis-C62-Ultra62/issues).

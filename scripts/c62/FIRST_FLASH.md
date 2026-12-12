@@ -17,7 +17,7 @@ Just finished flashing? Do these 5 quick checks first:
    splash screen, then open **Menu > Self test** and verify BK4819, `1080`,
    PSRAM, DSP, Audio, and Battery are all **green**.
 2. **Set your callsign & IDs:** Open **Menu > Settings** (or connect the
-   **[Live Monitor](https://ralfstingervip.github.io/Ultra62/#monitor)** tab and
+   **[Live Monitor](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)** tab and
    expand **Radio Settings**) to enter your callsign, DMR/P25/NXDN Radio ID,
    and APRS SSID / Position.
 3. **Test FM & Band Scope:** Tune a known local FM repeater or NOAA/weather
@@ -26,13 +26,13 @@ Just finished flashing? Do these 5 quick checks first:
 4. **Cycle modes:** Hold **Side key + 5** (or use the Mode Picker) to verify
    `FM → M17 → T → D → N → P → Y → S`.
 5. **Load your channels:** Open the
-   **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)**
+   **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)**
    tab, build or import a CHIRP CSV / `.h` channel list, and flash `0x2C0000`
    in ~2 seconds.
 
 ---
 
-Flash with either the **[Ultra 62 Browser Suite](https://ralfstingervip.github.io/Ultra62/)**
+Flash with either the **[Ultra 62 Browser Suite](https://ralfstingervip.github.io/Retevis-C62-Ultra62/)**
 (Chrome/Edge: `#flash`, `#channels`, `#monitor`) or `cskburn`
 ([FLASHING.md](FLASHING.md)). For `cskburn` commands below, replace
 `/dev/ttyUSB0` with your port (`/dev/cu.…` on macOS, `COMx` with
@@ -53,14 +53,14 @@ below PTT, **P1** = Torch, **P2** = Instant Replay.
       `ultra62-novoice.bin`) at `0x000000` via **Flash Radio (`#flash`)** →
       **Connect & Flash Radio** or `cskburn`.
 - [ ] *(Optional)* Build and flash your multi-mode channel list at `0x2C0000`
-      using the **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Ultra62/#channels)**
+      using the **[Channel Editor (`#channels`)](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#channels)**
       tab in one click, or via CLI:
 
       python3 Ultra62/scripts/chlist.py my_channels.h -o channels.bin
       python3 Ultra62/scripts/chlist.py --show channels.bin
       cskburn -s /dev/ttyUSB0 -C 6 -b 115200 -v --verify-all 0x2c0000 channels.bin
 
-- [ ] *(Optional)* Open **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Ultra62/#monitor)**
+- [ ] *(Optional)* Open **[Live Monitor (`#monitor`)](https://ralfstingervip.github.io/Retevis-C62-Ultra62/#monitor)**
       in normal power-on mode for live 160×128 screen mirror, speaker audio,
       Radio Settings editor, virtual keypad, and call/APRS log — or capture the
       serial log via CLI:
@@ -214,4 +214,4 @@ Stock Backup** (or flash `c62-backup-YYYY-MM-DD.bin` at `0x000000` with
   `C62_YSF_VOICE=ON`, `C62_DSTAR_VOICE=ON`). `ultra62-novoice.bin` omits
   AMBE/IMBE voice codecs by design.
 - **Need help:** capture a serial log with `scripts/c62_log.py` and open an
-  issue at [github.com/ralfstingervip/Ultra62/issues](https://github.com/ralfstingervip/Ultra62/issues).
+  issue at [github.com/ralfstingervip/Retevis-C62-Ultra62/issues](https://github.com/ralfstingervip/Retevis-C62-Ultra62/issues).
