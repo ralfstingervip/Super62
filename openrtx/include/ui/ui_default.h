@@ -64,7 +64,6 @@ enum uiScreen
     TETRA_FIELD_TEST,
     SETTINGS_TETRA,
     FAST_COPY,
-    SETTINGS_MEMORY,
     SPECTRUM,
     TONE_PICK,
     BCAST_FM,
@@ -73,29 +72,31 @@ enum uiScreen
     TETRA_ACTIVITY,
     TETRA_ACTIVITY_DETAIL,
     SELF_TEST,
-    DMR_RECENT,
     SETTINGS_DMR,
     CALL_HISTORY,
     CALL_HISTORY_DETAIL,
-    CALLS_MENU,
     SETTINGS_NXDN,
     SETTINGS_REPEATER,
     SPECTRUM_MENU,
     APRS_MENU,
     APRS_LIST,
     APRS_DETAIL,
+    APRS_MSGS,
     SETTINGS_P25,
     P25_RECENT,
     SETTINGS_YSF,
     YSF_RECENT,
     SETTINGS_DSTAR,
     DSTAR_RECENT,
+    DSTAR_REF_PICK,
     DW_MENU,
     RANGE_SCAN_MENU,
     RANGE_SCAN,
     CHEDIT_LIST,
     CHEDIT_ACTION,
-    CHEDIT_FORM
+    CHEDIT_FORM,
+    MODE_PICK,
+    UI_SCREEN_COUNT
 };
 
 /* The call history (0 on the main screens): the calls saved on the radio,
@@ -253,14 +254,34 @@ enum settingsTetraItems
 #ifdef CONFIG_TETRA_AFC
     T_AFC,
 #endif
+    T_CLEAR_IGNORED,
 };
 #endif
+
+enum progKeyAction
+{
+    PKEY_DEFAULT = 0,
+    PKEY_TORCH,
+    PKEY_MONITOR,
+    PKEY_REPLAY,
+    PKEY_SCAN,
+    PKEY_POWER,
+    PKEY_MODE_PICK,
+    PKEY_BAND_SCOPE,
+    PKEY_LOCK,
+    PKEY_DUAL_WATCH,
+    PKEY_NONE,
+    PKEY_COUNT
+};
 
 enum settingsRadioItems
 {
     R_OFFSET,
     R_DIRECTION,
+    R_POWER,
     R_STEP,
+    R_TX_TIMEOUT,
+    R_FM_BCL,
 #ifdef CONFIG_ROGER_BEEP
     R_TALK_PERMIT,
     R_ROGER_BEEP,
@@ -273,6 +294,14 @@ enum settingsRadioItems
     R_SCAN_RESUME,
     R_SCAN_MODES,
 #endif
+    R_DIG_RX_BOOST,
+    R_DIG_MIC_GAIN,
+    R_STARTUP_SND,
+    R_KEY_BEEP,
+    R_P1_SHORT,
+    R_P1_LONG,
+    R_P2_SHORT,
+    R_P2_LONG,
 };
 
 enum settingsM17Items
@@ -286,30 +315,15 @@ enum settingsM17Items
 #endif
 };
 
-#ifdef CONFIG_MEMCH
-/* What can be done with a memory channel slot (Settings > FM > Memory) */
-enum memoryActions
-{
-    MEM_GO = 0,  // Go to it (a saved channel only)
-    MEM_SAVE,    // Save the channel in use to it
-    MEM_RENAME,  // Name it (a saved channel only)
-    MEM_DELETE   // Clear it, after a second green (a saved channel only)
-};
-#endif
-
 enum settingsFMItems
 {
     FM_SQUELCH = 0,
     FM_WIDTH,
-    FM_POWER,
-    FM_TONE_MODE,
     FM_TX_TONE,
     FM_RX_TONE,
+    FM_TSQ,
 #ifdef CONFIG_DTMF
     FM_TX_HASH,
-#endif
-#ifdef CONFIG_MEMCH
-    FM_MEMORY,
 #endif
 #ifdef CONFIG_TETRA_CALLREC
     FM_SAVE_CALLS,
@@ -326,7 +340,7 @@ enum settingsNxdnItems
     NXDN_TX_RAN,
     NXDN_TX_TG,
     NXDN_TX_ID,
-    NXDN_POWER,
+    NXDN_ADMIT,
 #endif
 #ifdef CONFIG_TETRA_CALLREC
     NXDN_SAVE_CALLS,
@@ -339,11 +353,15 @@ enum settingsDmrItems
 {
     DMR_TIMESLOT = 0,
     DMR_COLOUR_CODE,
+    DMR_TG_FILTER,
+    DMR_HIDE_ENC,
 #ifdef CONFIG_DMR_TX
     DMR_TX_CC,
+    DMR_TX_CC_FOLLOW,
     DMR_TX_TG,
+    DMR_TX_TYPE,
     DMR_TX_ID,
-    DMR_POWER,
+    DMR_ADMIT,
 #endif
 #ifdef CONFIG_TETRA_CALLREC
     DMR_SAVE_CALLS,
@@ -357,11 +375,15 @@ enum settingsP25Items
     P25_S_NAC = 0,
     P25_S_FOLLOW,
     P25_S_ENC,
+    P25_S_TG_LIST,
+    P25_S_CLEAR_LO,
+    P25_S_HANG,
+    P25_S_EMERG,
+    P25_S_PRIV,
 #ifdef CONFIG_P25_TX
     P25_S_TX_NAC,
     P25_S_TX_TG,
     P25_S_TX_ID,
-    P25_S_POWER,
 #endif
 };
 #endif
@@ -374,7 +396,6 @@ enum settingsYsfItems
     S_YSF_TX_DGID,
     S_YSF_CALLSIGN,
     S_YSF_RADIO_ID,
-    S_YSF_POWER,
 #endif
 };
 #endif
@@ -383,13 +404,32 @@ enum settingsYsfItems
 enum settingsDstarItems
 {
 #ifdef CONFIG_DSTAR_TX
-    S_DSTAR_UR = 0,
+    S_DSTAR_CALLSIGN = 0,
+    S_DSTAR_HOTSPOT,
+    S_DSTAR_UR,
     S_DSTAR_RPT1,
     S_DSTAR_RPT2,
-    S_DSTAR_POWER,
+    S_DSTAR_TEXT,
 #else
     S_DSTAR_MODE = 0,
 #endif
+};
+#endif
+
+#ifdef CONFIG_APRS
+enum aprsMenuItems
+{
+    APRS_M_START = 0,
+    APRS_M_PRESET,
+    APRS_M_CUSTOM,
+    APRS_M_CALL,
+    APRS_M_SSID,
+    APRS_M_POS,
+    APRS_M_SYM,
+    APRS_M_PATH,
+    APRS_M_MSG,
+    APRS_M_AUTO_BCN,
+    APRS_M_NUM
 };
 #endif
 
@@ -418,8 +458,12 @@ enum cheditField
     CHEDIT_F_FM_TX_TONE,
     CHEDIT_F_DMR_CC,
     CHEDIT_F_DMR_SLOT,
+    CHEDIT_F_DMR_TX_TG,
+    CHEDIT_F_NXDN_RAN,
+    CHEDIT_F_NXDN_TX_TG,
     CHEDIT_F_P25_NAC,
     CHEDIT_F_YSF_DGID,
+    CHEDIT_F_YSF_TX_DGID,
     CHEDIT_F_M17_CAN,
     CHEDIT_F_SAVE
 };
@@ -518,34 +562,44 @@ typedef struct ui_state_t
     uint8_t history_mode;
     uint8_t history_back;
 #ifdef CONFIG_MEMCH
-    // Settings > FM > Memory channels: the slot selected in the list, its
-    // actions open and the one selected, a name being typed, and what the
-    // last action did
-    uint8_t mem_slot;
-    bool mem_actions;
-    uint8_t mem_action;
-    char new_name[16];
-    bool mem_naming;
-    bool mem_delete_armed;
-    const char *mem_status;
     // Menu > Channel edit: full on-radio channel editor state
+    char new_name[16];
     uint8_t chedit_slot;
     uint8_t chedit_action;
     uint8_t chedit_row;
     bool chedit_delete_armed;
+    bool chedit_overwrite_armed;
     bool chedit_naming;
-    char chedit_status[24];
-    long long chedit_status_tick;
+    bool chedit_hex_edit;
+    uint16_t chedit_jump;
+    uint8_t chedit_jump_digits;
+    long long chedit_jump_tick;
 #endif
-    // Tone picker: TX or RX tone, the kind selected (TP_KIND_...), whether
-    // its list is open, the choice selected in it (_ui_tonePick...()),
+    // Tone picker: TX, RX, or both (TSQ), the kind selected (TP_KIND_...),
+    // whether its list is open, the choice selected in it (_ui_tonePick...()),
     // digits typed to jump and when the last one was
     bool tone_pick_tx;
+    bool tone_pick_both;
     uint8_t tone_pick_kind;
     bool tone_pick_list;
     uint16_t tone_pick_pos;
     char tone_pick_digits[4];
     long long tone_pick_tick;
+    // Mode picker selection
+    uint8_t mode_pick_sel;
+    // Torch LED state (for top-bar indicator)
+    bool torch_on;
+#ifdef CONFIG_P25
+    // P25 recent calls detail overlay toggle
+    bool p25_recent_detail;
+#endif
+#ifdef CONFIG_DSTAR
+    // Compact D-STAR reflector picker state
+    uint8_t dstar_ref_field;
+    uint8_t dstar_ref_prefix;
+    uint16_t dstar_ref_num;
+    uint8_t dstar_ref_mod;
+#endif
 #ifdef CONFIG_TETRA
     // Messages: the one selected or shown, 0 the newest
     uint8_t msg_sel;
@@ -568,11 +622,6 @@ typedef struct ui_state_t
     // A saved call's delete waiting for a second long press
     bool saved_delete_armed;
 #endif
-#ifdef CONFIG_TETRA
-    // The calls list was opened from the menu (Menu > Saved calls), not
-    // with 0 on the main screen: red goes back there
-    bool calls_from_menu;
-#endif
 #ifdef CONFIG_SCAN
     // FM scan: running, its direction (+1 or -1), listening or stopped on a
     // signal, when it last hopped or stopped, when the squelch was last
@@ -590,7 +639,9 @@ typedef struct ui_state_t
     channel_t scan_from;     // ... the VFO channel
     // Custom Range Scanner (Menu > Range scan)
     bool rscan_busy;
+    int8_t rscan_dir;
     long long rscan_tick;
+    long long rscan_stop_tick;
     channel_t rscan_saved;
     uint8_t rscan_saved_scr;
     uint16_t rscan_tone;
@@ -608,8 +659,8 @@ typedef struct ui_state_t
 #endif
 #ifdef CONFIG_SPECTRUM
     // Spectrum view: the frequency in the middle and the zoom; Band scope:
-    // the pan step (freq_steps[]) and whether it opened the view; the
-    // frequency listened to, and the one to give back on leaving
+    // the pan step (0 = Auto, 1..n = freq_steps[idx-1]) and whether it opened
+    // the view; the frequency listened to, and the one to give back on leaving
     uint32_t spec_center;
     uint32_t spec_cursor;
     freq_t spec_rx;
@@ -617,15 +668,23 @@ typedef struct ui_state_t
     uint8_t spec_zoom;
     uint8_t spec_step_index;
     bool spec_from_menu;
+    bool spec_peak_hold;
 #endif
 #ifdef CONFIG_APRS
     // APRS detail: the station shown, and how many lines it is scrolled
     char aprs_call[10];
     uint8_t aprs_scroll;
-    // APRS on-radio beacon toast and auto-beacon timer
-    const char *aprs_toast;
-    long long aprs_toast_tick;
-    long long aprs_bcn_tick;
+    // APRS heard list cursor tracked by callsign
+    char aprs_cursor_call[10];
+    // APRS messaging inbox & canned reply picker
+    uint8_t aprs_msg_sel;
+    bool aprs_reply_open;
+    uint8_t aprs_reply_sel;
+    // APRS lat/lon keypad editor (0=lat, 1=lon)
+    uint8_t aprs_pos_field;
+    char aprs_pos_buf[12];
+    // APRS auto-beacon next tick
+    long long aprs_bcn_next_tick;
 #endif
     // Dual-Watch / Priority Channel (Menu > Dual watch)
     bool dw_active;
@@ -651,6 +710,9 @@ uint32_t _ui_spectrumStep(uint8_t zoom);
 
 /** @return the strongest point of a sweep, or -1 before the first. */
 int _ui_spectrumPeak(const struct spectrumSweep *s);
+
+/** Clear the peak-hold trace (on view/zoom change or toggle). */
+void _ui_spectrumPeakClear(void);
 #endif
 
 #ifdef CONFIG_APRS
@@ -749,10 +811,6 @@ extern const char *settings_gps_items[];
 extern const char *settings_radio_items[];
 extern const char *settings_m17_items[];
 extern const char *settings_fm_items[];
-#ifdef CONFIG_MEMCH
-extern const char *settings_memory_items[];
-extern const uint8_t settings_memory_num;
-#endif
 extern const char * settings_accessibility_items[];
 #ifdef CONFIG_TETRA
 extern const char *settings_tetra_items[];
@@ -792,6 +850,15 @@ uint8_t _ui_cheditFormCount(void);
 uint8_t _ui_cheditFormField(uint8_t row);
 #endif
 void _ui_freqTyped(char *buf, const ui_state_t *ui);
+void _ui_channelCacheInvalidate(void);
+void _ui_drawModePick(ui_state_t *ui_state);
+const char *_ui_progKeyName(uint8_t action);
+#ifdef CONFIG_APRS
+void _ui_drawAprsMsgs(ui_state_t *ui_state);
+#endif
+#ifdef CONFIG_DSTAR
+void _ui_drawDstarRefPick(ui_state_t *ui_state);
+#endif
 extern const char *backup_restore_items[];
 
 /**

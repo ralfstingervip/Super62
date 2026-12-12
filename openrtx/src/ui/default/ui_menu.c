@@ -30,6 +30,12 @@
 #ifdef CONFIG_DSTAR_TX
 #include "protocols/DSTAR/DstarTx.h"
 #endif
+#ifdef CONFIG_TETRA
+#include "protocols/TETRA/TetraIds.h"
+#endif
+#ifdef CONFIG_P25
+#include "protocols/P25/P25Status.h"
+#endif
 #include "protocols/TETRA/TetraCallRec.h"
 #include "interfaces/audio.h"
 #ifdef CONFIG_MEMCH
@@ -232,12 +238,73 @@ uint16_t _ui_listFirst(uint16_t sel, uint16_t rows, uint16_t count)
     return top;
 }
 
+/* Forward declarations for O(1) list-length lookup in menu chrome */
+static int _ui_getChannelModeEntry(char *buf, uint8_t max_len, uint8_t index);
+static int _ui_getChannelOfModeName(char *buf, uint8_t max_len, uint8_t index);
+static uint8_t _ui_channelModeCount(void);
+static int _ui_channelCountOfMode(uint8_t mode);
+static uint8_t listedMode;
+#ifdef CONFIG_MEMCH
+static int _ui_cheditListEntry(char *buf, uint8_t max_len, uint8_t index);
+#endif
+
+static uint8_t _ui_probeMenuCount(int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index))
+{
+    if (getCurrentEntry == _ui_getChannelModeEntry)
+        return _ui_channelModeCount();
+    if (getCurrentEntry == _ui_getChannelOfModeName) {
+        int c = _ui_channelCountOfMode(listedMode);
+        return (c > 255) ? 255 : (c > 0 ? (uint8_t)c : 0);
+    }
+#ifdef CONFIG_MEMCH
+    if (getCurrentEntry == _ui_cheditListEntry)
+        return (MEMCH_SLOTS > 255) ? 255 : (uint8_t)MEMCH_SLOTS;
+#endif
+    char tmp[MAX_ENTRY_LEN];
+    uint8_t count = 0;
+    while (count < 64 && (*getCurrentEntry)(tmp, sizeof(tmp), count) != -1)
+        count++;
+    return count;
+}
+
+static void _ui_drawMenuChrome(uint8_t selected, uint8_t scroll,
+                               uint8_t visible, uint8_t total)
+{
+    static const color_t muted = { 150, 150, 150, 255 };
+    static const color_t track = { 50, 50, 50, 255 };
+    if (total > 1) {
+        point_t cpos = { layout.horizontal_pad, (uint16_t)(layout.top_pos.y - 1) };
+        gfx_print(cpos, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, muted, "%u/%u",
+                  (unsigned)(selected + 1), (unsigned)total);
+    }
+    if (total > visible && visible > 0) {
+        uint16_t trackY = layout.top_h + 2;
+        uint16_t trackH = (CONFIG_SCREEN_HEIGHT > trackY + 2)
+                              ? (CONFIG_SCREEN_HEIGHT - trackY - 2) : 4;
+        uint16_t thumbH = (uint16_t)((uint32_t)trackH * visible / total);
+        if (thumbH < 6)
+            thumbH = 6;
+        if (thumbH > trackH)
+            thumbH = trackH;
+        uint8_t maxScroll = (uint8_t)(total - visible);
+        uint8_t sc = (scroll > maxScroll) ? maxScroll : scroll;
+        uint16_t thumbY = trackY;
+        if (maxScroll > 0 && trackH > thumbH)
+            thumbY = (uint16_t)(trackY + (uint32_t)(trackH - thumbH) * sc / maxScroll);
+        point_t tp = { (uint16_t)(CONFIG_SCREEN_WIDTH - 2), trackY };
+        gfx_drawRect(tp, 2, trackH, track, true);
+        point_t bp = { (uint16_t)(CONFIG_SCREEN_WIDTH - 2), thumbY };
+        gfx_drawRect(bp, 2, thumbH, muted, true);
+    }
+}
+
 void _ui_drawMenuList(uint8_t selected, int (*getCurrentEntry)(char *buf, uint8_t max_len, uint8_t index))
 {
     point_t pos = layout.line1_pos;
     // Number of menu entries that fit in the screen height
     uint8_t entries_in_screen = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
-    uint8_t scroll = _ui_listFirst(selected, entries_in_screen, 0);
+    uint8_t total = _ui_probeMenuCount(getCurrentEntry);
+    uint8_t scroll = _ui_listFirst(selected, entries_in_screen, total);
     char entry_buf[MAX_ENTRY_LEN] = "";
     color_t text_color = color_white;
     for(int item=0, result=0; (result == 0) && (pos.y < CONFIG_SCREEN_HEIGHT); item++)
@@ -252,13 +319,15 @@ void _ui_drawMenuList(uint8_t selected, int (*getCurrentEntry)(char *buf, uint8_
                 text_color = color_black;
                 // Draw rectangle under selected item, compensating for text height
                 point_t rect_pos = {0, pos.y - layout.menu_h + 3};
-                gfx_drawRect(rect_pos, CONFIG_SCREEN_WIDTH, layout.menu_h, color_white, true);
+                gfx_drawRect(rect_pos, CONFIG_SCREEN_WIDTH - ((total > entries_in_screen) ? 3 : 0),
+                             layout.menu_h, color_white, true);
                 announceMenuItemIfNeeded(entry_buf, NULL, false);
             }
             gfx_print(pos, layout.menu_font, TEXT_ALIGN_LEFT, text_color, entry_buf);
             pos.y += layout.menu_h;
         }
     }
+    _ui_drawMenuChrome(selected, scroll, entries_in_screen, total);
 }
 
 void _ui_drawMenuListValueMax(ui_state_t* ui_state, uint8_t selected,
@@ -271,7 +340,8 @@ void _ui_drawMenuListValueMax(ui_state_t* ui_state, uint8_t selected,
     uint8_t entries_in_screen = (CONFIG_SCREEN_HEIGHT - 1 - pos.y) / layout.menu_h + 1;
     if ((max_rows > 0) && (entries_in_screen > max_rows))
         entries_in_screen = max_rows;
-    uint8_t scroll = _ui_listFirst(selected, entries_in_screen, 0);
+    uint8_t total = _ui_probeMenuCount(getCurrentEntry);
+    uint8_t scroll = _ui_listFirst(selected, entries_in_screen, total);
     char entry_buf[MAX_ENTRY_LEN] = "";
     char value_buf[MAX_ENTRY_LEN] = "";
     color_t text_color = color_white;
@@ -298,7 +368,8 @@ void _ui_drawMenuListValueMax(ui_state_t* ui_state, uint8_t selected,
                     full_rect = false;
                 }
                 point_t rect_pos = {0, pos.y - layout.menu_h + 3};
-                gfx_drawRect(rect_pos, CONFIG_SCREEN_WIDTH, layout.menu_h, color_white, full_rect);
+                gfx_drawRect(rect_pos, CONFIG_SCREEN_WIDTH - ((total > entries_in_screen) ? 3 : 0),
+                             layout.menu_h, color_white, full_rect);
                 bool editModeChanged = priorEditMode != ui_state->edit_mode;
                 priorEditMode = ui_state->edit_mode;
                 // force the menu item to be spoken  when the edit mode changes.
@@ -316,6 +387,7 @@ void _ui_drawMenuListValueMax(ui_state_t* ui_state, uint8_t selected,
             pos.y += layout.menu_h;
         }
     }
+    _ui_drawMenuChrome(selected, scroll, entries_in_screen, total);
 }
 
 void _ui_drawMenuListValue(ui_state_t* ui_state, uint8_t selected,
@@ -345,8 +417,91 @@ void _ui_freqTyped(char *buf, const ui_state_t *ui)
 int _ui_getMenuTopEntryName(char *buf, uint8_t max_len, uint8_t index)
 {
     if(index >= menu_num) return -1;
-    sniprintf(buf, max_len, "%s", menu_items[index]);
+    if(index < 9)
+        sniprintf(buf, max_len, "%u %s", (unsigned)(index + 1), menu_items[index]);
+    else
+        sniprintf(buf, max_len, "  %s", menu_items[index]);
     return 0;
+}
+
+/* Mode picker overlay (Side+5 / long-5): numbered 1..N */
+static const uint8_t modePickModes[] = {
+    OPMODE_FM,
+#ifdef CONFIG_M17
+    OPMODE_M17,
+#endif
+#ifdef CONFIG_TETRA
+    OPMODE_TETRA,
+#endif
+#ifdef CONFIG_DMR_RX
+    OPMODE_DMR,
+#endif
+#ifdef CONFIG_NXDN_RX
+    OPMODE_NXDN,
+#endif
+#ifdef CONFIG_P25
+    OPMODE_P25,
+#endif
+#ifdef CONFIG_YSF
+    OPMODE_YSF,
+#endif
+#ifdef CONFIG_DSTAR
+    OPMODE_DSTAR,
+#endif
+};
+static const char *const modePickNames[] = {
+    "FM",
+#ifdef CONFIG_M17
+    "M17",
+#endif
+#ifdef CONFIG_TETRA
+    "TETRA",
+#endif
+#ifdef CONFIG_DMR_RX
+    "DMR",
+#endif
+#ifdef CONFIG_NXDN_RX
+    "NXDN",
+#endif
+#ifdef CONFIG_P25
+    "P25",
+#endif
+#ifdef CONFIG_YSF
+    "YSF",
+#endif
+#ifdef CONFIG_DSTAR
+    "D-STAR",
+#endif
+};
+#define MODE_PICK_COUNT (sizeof(modePickModes) / sizeof(modePickModes[0]))
+
+static int _ui_getModePickEntry(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= MODE_PICK_COUNT)
+        return -1;
+    sniprintf(buf, max_len, "%u %s", (unsigned)(index + 1),
+              modePickNames[index]);
+    return 0;
+}
+
+static int _ui_getModePickValue(char *buf, uint8_t max_len, uint8_t index)
+{
+    if (index >= MODE_PICK_COUNT)
+        return -1;
+    if (modePickModes[index] == last_state.channel.mode)
+        sniprintf(buf, max_len, "active");
+    else
+        buf[0] = '\0';
+    return 0;
+}
+
+void _ui_drawModePick(ui_state_t *ui_state)
+{
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "Mode");
+    _ui_drawMenuListValue(ui_state, ui_state->mode_pick_sel,
+                          _ui_getModePickEntry, _ui_getModePickValue);
 }
 
 int _ui_getSettingsEntryName(char *buf, uint8_t max_len, uint8_t index)
@@ -474,6 +629,27 @@ int _ui_getRadioValueName(char *buf, uint8_t max_len, uint8_t index)
 
     switch(index)
     {
+        case R_POWER: {
+            uint32_t p = last_state.channel.power;
+            if (p % 1000 == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
+                          (unsigned long)(p % 1000 / 100));
+            return 0;
+        }
+        case R_TX_TIMEOUT: {
+            static const char *const toNames[4] = { "180 s", "60 s", "120 s", "Off" };
+            sniprintf(buf, max_len, "%s",
+                      toNames[last_state.settings.txTimeout & 3]);
+            return 0;
+        }
+        case R_FM_BCL: {
+            static const char *const bclNames[3] = { "Off", "Carrier", "Diff tone" };
+            uint8_t b = last_state.settings.fmBcl;
+            sniprintf(buf, max_len, "%s", bclNames[(b < 3) ? b : 0]);
+            return 0;
+        }
 #ifdef CONFIG_ROGER_BEEP
         case R_TALK_PERMIT:
             sniprintf(buf, max_len, "%s",
@@ -513,6 +689,46 @@ int _ui_getRadioValueName(char *buf, uint8_t max_len, uint8_t index)
                       names[(r < SCAN_RESUME_NUM) ? r : 0]);
             return 0;
         }
+#endif
+        case R_DIG_RX_BOOST: {
+            static const char *const bNames[3] = { "0 dB", "+3 dB", "+6 dB" };
+            uint8_t b = last_state.settings.digRxBoost;
+            sniprintf(buf, max_len, "%s", bNames[(b < 3) ? b : 0]);
+            return 0;
+        }
+        case R_DIG_MIC_GAIN: {
+            static const char *const mNames[4] = { "Auto", "4x", "8x", "16x" };
+            sniprintf(buf, max_len, "%s",
+                      mNames[last_state.settings.digMicGain & 3]);
+            return 0;
+        }
+        case R_STARTUP_SND:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.startupSoundOff ? currentLanguage->off
+                                                          : currentLanguage->on);
+            return 0;
+        case R_KEY_BEEP:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.keyBeep ? currentLanguage->on
+                                                  : currentLanguage->off);
+            return 0;
+#if defined(CONFIG_TORCH) || defined(CONFIG_REPLAY)
+        case R_P1_SHORT:
+            sniprintf(buf, max_len, "%s",
+                      _ui_progKeyName(last_state.settings.keyP1Short));
+            return 0;
+        case R_P1_LONG:
+            sniprintf(buf, max_len, "%s",
+                      _ui_progKeyName(last_state.settings.keyP1Long));
+            return 0;
+        case R_P2_SHORT:
+            sniprintf(buf, max_len, "%s",
+                      _ui_progKeyName(last_state.settings.keyP2Short));
+            return 0;
+        case R_P2_LONG:
+            sniprintf(buf, max_len, "%s",
+                      _ui_progKeyName(last_state.settings.keyP2Long));
+            return 0;
 #endif
         default:
             break;
@@ -565,11 +781,15 @@ int _ui_getRadioValueName(char *buf, uint8_t max_len, uint8_t index)
         div    = 1000;
     }
 
-    // NOTE: casts are there only to squelch -Wformat warnings on the
-    // sniprintf.
     char str[16];
-    sniprintf(str, sizeof(str), "%u.%u", (unsigned int)(value / div),
-                                        (unsigned int)(value % div));
+    if(div == 1000000)
+        sniprintf(str, sizeof(str), "%u.%06u", (unsigned int)(value / div),
+                                               (unsigned int)(value % div));
+    else if(div == 1000)
+        sniprintf(str, sizeof(str), "%u.%03u", (unsigned int)(value / div),
+                                               (unsigned int)(value % div));
+    else
+        sniprintf(str, sizeof(str), "%u", (unsigned int)value);
     stripTrailingZeroes(str);
     sniprintf(buf, max_len, "%s%cHz", str, prefix);
 
@@ -843,7 +1063,9 @@ void _ui_drawTonePick(ui_state_t *ui_state)
     if (!ui_state->tone_pick_list) {
         // The kinds, the one in use showing its tone
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  color_white, tx ? "TX tone" : "RX tone");
+                  color_white,
+                  ui_state->tone_pick_both ? "TSQ (TX+RX)"
+                                           : (tx ? "TX tone" : "RX tone"));
         for (uint8_t k = 0; k < _ui_tonePickKinds(); k++) {
             uint16_t n = _ui_tonePickEnd(k) - _ui_tonePickStart(k);
             color_t side = muted;
@@ -877,8 +1099,13 @@ void _ui_drawTonePick(ui_state_t *ui_state)
                   yellow_fab413, "Go to %s_", ui_state->tone_pick_digits);
     else
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  color_white, "%s %s", tx ? "TX" : "RX",
+                  color_white, "%s %s",
+                  ui_state->tone_pick_both ? "TSQ" : (tx ? "TX" : "RX"),
                   _ui_tonePickKindName(kind));
+    if (!ui_state->tone_pick_both) {
+        point_t hp = { layout.horizontal_pad, (uint16_t)(layout.top_pos.y - 1) };
+        gfx_print(hp, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, muted, "#:both");
+    }
 
     // The selection in the middle, where it can be
     uint16_t first = (sel > rows / 2) ? sel - rows / 2 : 0;
@@ -1144,12 +1371,11 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
 
     switch (index) {
         case FM_SQUELCH: {
-            // Opens above -127 + level * 66 / 15 dBm (OpMode_FM)
             uint8_t level = last_state.settings.sqlLevel;
             if (level == 0)
                 sniprintf(buf, max_len, "%s", currentLanguage->off);
             else
-                sniprintf(buf, max_len, "%d dBm", -127 + level * 66 / 15);
+                sniprintf(buf, max_len, "%ld dBm", (long)sql_levelToDbm(level));
             break;
         }
 
@@ -1158,20 +1384,17 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
                       (ch->bandwidth == BW_12_5) ? "12.5 kHz" : "25 kHz");
             break;
 
-        case FM_POWER:
-            if (ch->power % 1000 == 0)
-                sniprintf(buf, max_len, "%lu W",
-                          (unsigned long)(ch->power / 1000));
+        case FM_TSQ:
+            if (ch->fm.txToneEn && ch->fm.rxToneEn
+                && (ch->fm.txTone == ch->fm.rxTone)
+                && (ch->txDcs == ch->rxDcs)
+                && (!ch->txDcs || (ch->txDcsInv == ch->rxDcsInv)))
+                _ui_toneName(buf, max_len, ch->fm.txTone, ch->txDcs,
+                             ch->txDcsInv);
+            else if (!ch->fm.txToneEn && !ch->fm.rxToneEn)
+                sniprintf(buf, max_len, "%s", currentLanguage->off);
             else
-                sniprintf(buf, max_len, "%lu.%lu W",
-                          (unsigned long)(ch->power / 1000),
-                          (unsigned long)(ch->power % 1000 / 100));
-            break;
-
-        case FM_TONE_MODE:
-            sniprintf(buf, max_len, "%s",
-                      _ui_getToneEnabledString(ch->fm.txToneEn,
-                                               ch->fm.rxToneEn, false));
+                sniprintf(buf, max_len, "Split");
             break;
 
 #ifdef CONFIG_DTMF
@@ -1188,15 +1411,8 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
             break;
 #endif
 
-#ifdef CONFIG_MEMCH
-        case FM_MEMORY:
-            sniprintf(buf, max_len, "%u saved", memch_count());
-            break;
-#endif
-
         case FM_TX_TONE:
         case FM_RX_TONE: {
-            // Off unless tone mode sends (TX) or waits for (RX) a tone
             if (index == FM_TX_TONE && !ch->fm.txToneEn)
                 sniprintf(buf, max_len, "%s", currentLanguage->off);
             else if (index == FM_RX_TONE && !ch->fm.rxToneEn)
@@ -1213,100 +1429,6 @@ int _ui_getFMValueName(char* buf, uint8_t max_len, uint8_t index)
 
     return 0;
 }
-
-#ifdef CONFIG_MEMCH
-/* Set by _ui_drawSettingsMemory() for the entry functions below */
-static const ui_state_t *memUi;
-
-/** A slot of the list: "M5  Home"; empty ones say so */
-static int _ui_getMemorySlotName(char *buf, uint8_t max_len, uint8_t index)
-{
-    if (index >= MEMCH_SLOTS)
-        return -1;
-    channel_t ch;
-    if (memch_read(index, &ch))
-        sniprintf(buf, max_len, "M%u %s", index + 1, ch.name);
-    else
-        sniprintf(buf, max_len, "M%u empty", index + 1);
-    return 0;
-}
-
-/** Its frequency, on the right */
-static int _ui_getMemorySlotFreq(char *buf, uint8_t max_len, uint8_t index)
-{
-    if (index >= MEMCH_SLOTS)
-        return -1;
-    channel_t ch;
-    buf[0] = '\0';
-    if (memch_read(index, &ch))
-        sniprintf(buf, max_len, "%lu.%03lu",
-                  (unsigned long)(ch.rx_frequency / 1000000),
-                  (unsigned long)(ch.rx_frequency % 1000000 / 1000));
-    return 0;
-}
-
-/** The actions of the slot selected: Save alone for an empty one */
-static int _ui_getMemoryActionName(char *buf, uint8_t max_len, uint8_t index)
-{
-    bool used = memch_used(memUi->mem_slot);
-    if (index >= (used ? settings_memory_num : 1))
-        return -1;
-    uint8_t action = used ? index : MEM_SAVE;
-    if (action == MEM_SAVE && used)
-        sniprintf(buf, max_len, "Replace with current");
-    else if (action == MEM_DELETE && memUi->mem_delete_armed)
-        sniprintf(buf, max_len, "Green again: delete");
-    else
-        sniprintf(buf, max_len, "%s", settings_memory_items[action]);
-    return 0;
-}
-
-void _ui_drawSettingsMemory(ui_state_t *ui_state)
-{
-    gfx_clearScreen();
-    memUi = ui_state;
-
-    if (ui_state->mem_naming) {
-        // The name being typed, in a box, as the M17 callsign
-        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  color_white, "Name of M%u", ui_state->mem_slot + 1);
-        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
-        uint16_t rect_height = (CONFIG_SCREEN_HEIGHT
-                                - (layout.top_h + layout.bottom_h)) / 2;
-        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
-                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
-        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
-        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
-                      layout.horizontal_pad, layout.menu_font,
-                      TEXT_ALIGN_CENTER, color_white, ui_state->new_name);
-        return;
-    }
-
-    if (ui_state->mem_actions) {
-        // What to do with the slot: its name on top
-        channel_t ch;
-        if (memch_read(ui_state->mem_slot, &ch))
-            gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                      color_white, "M%u %.10s", ui_state->mem_slot + 1,
-                      ch.name);
-        else
-            gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                      color_white, "M%u (empty)", ui_state->mem_slot + 1);
-        _ui_drawMenuList(ui_state->mem_action, _ui_getMemoryActionName);
-        return;
-    }
-
-    // The slots; the last action's result in the title for a moment
-    if (ui_state->mem_status != NULL)
-        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  yellow_fab413, "%s", ui_state->mem_status);
-    else
-        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  color_white, "Memory channels");
-    _ui_drawMenuListValue(ui_state, ui_state->mem_slot, _ui_getMemorySlotName,
-                          _ui_getMemorySlotFreq);
-}
-#endif
 
 int _ui_getAccessibilityEntryName(char *buf, uint8_t max_len, uint8_t index)
 {
@@ -1395,6 +1517,9 @@ int _ui_getTetraValueName(char *buf, uint8_t max_len, uint8_t index)
             on = !last_state.settings.tetraAfcOff;
             break;
 #endif
+        case T_CLEAR_IGNORED:
+            sniprintf(buf, max_len, "(%u)", (unsigned)tetraIds_ignoredCount());
+            return 0;
         default:
             on = !last_state.settings.tetraFilterReset;
             break;
@@ -1431,6 +1556,15 @@ int _ui_getDmrValueName(char *buf, uint8_t max_len, uint8_t index)
                 sniprintf(buf, max_len, "%u",
                           last_state.settings.dmrColourCode - 1);
             break;
+        case DMR_TG_FILTER:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dmrTgListedOnly ? "Listed" : "All");
+            break;
+        case DMR_HIDE_ENC:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dmrHideEnc ? currentLanguage->on
+                                                     : currentLanguage->off);
+            break;
 #ifdef CONFIG_TETRA_CALLREC
         case DMR_SAVE_CALLS:
             sniprintf(buf, max_len, "%s",
@@ -1443,21 +1577,29 @@ int _ui_getDmrValueName(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "%u",
                       dmrTx_colourCode(last_state.settings.dmrTxCc));
             break;
+        case DMR_TX_CC_FOLLOW:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dmrTxCcFollowRx ? "Follow" : "Fixed");
+            break;
         case DMR_TX_TG:
             sniprintf(buf, max_len, "%lu", (unsigned long)
                       dmrTx_talkgroup(last_state.settings.dmrTxTg));
             break;
-        case DMR_TX_ID:
-            sniprintf(buf, max_len, "%lu", (unsigned long)
-                      dmrTx_radioId(last_state.settings.dmrTxId));
+        case DMR_TX_TYPE:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.dmrTxPrivate ? "Priv" : "Group");
             break;
-        case DMR_POWER: {
-            uint32_t p = last_state.channel.power;
-            if (p % 1000 == 0)
-                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+        case DMR_TX_ID:
+            if(last_state.settings.dmrTxId == 0)
+                sniprintf(buf, max_len, "Not set");
             else
-                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
-                          (unsigned long)(p % 1000 / 100));
+                sniprintf(buf, max_len, "%lu",
+                          (unsigned long)last_state.settings.dmrTxId);
+            break;
+        case DMR_ADMIT: {
+            static const char *const adm[3] = { "Always", "Ch free", "CC free" };
+            uint8_t a = last_state.settings.dmrAdmit;
+            sniprintf(buf, max_len, "%s", adm[(a < 3) ? a : 0]);
             break;
         }
 #endif
@@ -1482,11 +1624,31 @@ int _ui_getInfoEntryName(char *buf, uint8_t max_len, uint8_t index)
 
 int _ui_getInfoValueName(char *buf, uint8_t max_len, uint8_t index)
 {
+    enum {
+        INFO_VER = 0,
+        INFO_VBAT,
+        INFO_CHG,
+        INFO_RSSI,
+        INFO_HEAP,
+        INFO_BAND,
+        INFO_VHF,
+        INFO_UHF,
+#ifndef PLATFORM_C62
+        INFO_HWVER,
+#endif
+#ifdef PLATFORM_TTWRPLUS
+        INFO_RADIO,
+        INFO_RADIO_FW,
+#endif
+#ifdef TARGET_C62
+        INFO_LAST_CRASH,
+#endif
+    };
     const hwInfo_t* hwinfo = platform_getHwInfo();
     if(index >= info_num) return -1;
     switch(index)
     {
-        case 0: // Git Version, without the "ultra62-" or "super62-" of the tags
+        case INFO_VER: // Git Version, without the "ultra62-" or "super62-" of the tags
         {
             const char *v = GIT_VERSION;
             if(strncmp(v, "ultra62-", 8) == 0)
@@ -1496,43 +1658,42 @@ int _ui_getInfoValueName(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "%s", v);
         }
             break;
-        case 1: // Battery voltage
+        case INFO_VBAT: // Battery voltage
         {
-            // Compute integer part and mantissa of voltage value, adding 50mV
-            // to mantissa for rounding to nearest integer
             uint16_t volt  = (last_state.v_bat + 50) / 1000;
             uint16_t mvolt = ((last_state.v_bat - volt * 1000) + 50) / 100;
             sniprintf(buf, max_len, "%d.%dV", volt, mvolt);
         }
             break;
-        case 2: // Battery charge
+        case INFO_CHG: // Battery charge
             sniprintf(buf, max_len, "%d%%", last_state.charge);
             break;
-        case 3: // RSSI
+        case INFO_RSSI: // RSSI
             sniprintf(buf, max_len, "%"PRIi32"dBm", last_state.rssi);
             break;
-        case 4: // Heap usage
+        case INFO_HEAP: // Heap usage
             sniprintf(buf, max_len, "%dB", getHeapSize() - getCurrentFreeHeap());
             break;
-        case 5: // Band
+        case INFO_BAND: // Band
             sniprintf(buf, max_len, "%s %s", hwinfo->vhf_band ? currentLanguage->VHF : "", hwinfo->uhf_band ? currentLanguage->UHF : "");
             break;
-        case 6: // VHF
+        case INFO_VHF: // VHF
             sniprintf(buf, max_len, "%d - %d", hwinfo->vhf_minFreq, hwinfo->vhf_maxFreq);
             break;
-        case 7: // UHF
+        case INFO_UHF: // UHF
             sniprintf(buf, max_len, "%d - %d", hwinfo->uhf_minFreq, hwinfo->uhf_maxFreq);
             break;
-        case 8: // LCD Type
+#ifndef PLATFORM_C62
+        case INFO_HWVER: // LCD Type
             sniprintf(buf, max_len, "%d", hwinfo->hw_version);
             break;
-        #ifdef PLATFORM_TTWRPLUS
-        case 9: // Radio model
+#endif
+#ifdef PLATFORM_TTWRPLUS
+        case INFO_RADIO: // Radio model
             strncpy(buf, sa8x8_getModel(), max_len);
             break;
-        case 10: // Radio firmware version
+        case INFO_RADIO_FW: // Radio firmware version
         {
-            // Get FW version string, skip the first nine chars ("sa8x8-fw/")
             uint8_t major, minor, patch, release;
             const char *fwVer = sa8x8_getFwVersion();
 
@@ -1540,7 +1701,13 @@ int _ui_getInfoValueName(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len,"v%hhu.%hhu.%hhu.r%hhu", major, minor, patch, release);
         }
             break;
-        #endif
+#endif
+#ifdef TARGET_C62
+        case INFO_LAST_CRASH:
+            if(!platform_lastCrash(buf, max_len))
+                sniprintf(buf, max_len, "None");
+            break;
+#endif
     }
     return 0;
 }
@@ -1609,15 +1776,49 @@ static const char *channelModeNames[] = { "Analog", "DMR", "M17", "TETRA",
 /* Channels looked at, at most: the list, then the saved FM channels */
 #define CHANNELS_MAX 4096
 
-/** @return the number of channels of a mode */
+static int channelModeCounts[CHANNEL_MODES];
+static bool channelCacheValid;
+
+void _ui_channelCacheInvalidate(void)
+{
+    channelCacheValid = false;
+}
+
+static void _ui_channelCacheEnsure(void)
+{
+    if (channelCacheValid)
+        return;
+    memset(channelModeCounts, 0, sizeof(channelModeCounts));
+    channel_t ch;
+    for (int i = 0; i < CHANNELS_MAX && cps_readChannel(&ch, i) != -1; i++) {
+        for (size_t m = 0; m < CHANNEL_MODES; m++) {
+            if (channelModes[m] == ch.mode) {
+                channelModeCounts[m]++;
+                break;
+            }
+        }
+    }
+    channelCacheValid = true;
+}
+
+/** @return the number of channels of a mode (single-pass cached) */
 static int _ui_channelCountOfMode(uint8_t mode)
 {
-    channel_t ch;
-    int count = 0;
-    for (int i = 0; i < CHANNELS_MAX && cps_readChannel(&ch, i) != -1; i++)
-        if (ch.mode == mode)
-            count++;
-    return count;
+    _ui_channelCacheEnsure();
+    for (size_t m = 0; m < CHANNEL_MODES; m++)
+        if (channelModes[m] == mode)
+            return channelModeCounts[m];
+    return 0;
+}
+
+static uint8_t _ui_channelModeCount(void)
+{
+    _ui_channelCacheEnsure();
+    uint8_t n = 0;
+    for (size_t m = 0; m < CHANNEL_MODES; m++)
+        if (channelModeCounts[m] > 0)
+            n++;
+    return n;
 }
 
 int _ui_channelOfMode(uint8_t mode, uint8_t n)
@@ -1670,9 +1871,6 @@ static int _ui_getChannelModeEntry(char *buf, uint8_t max_len, uint8_t index)
               _ui_channelCountOfMode((uint8_t)mode));
     return 0;
 }
-
-/* The mode whose channels are listed, for the entry function below */
-static uint8_t listedMode;
 
 static int _ui_getChannelOfModeName(char *buf, uint8_t max_len, uint8_t index)
 {
@@ -1743,51 +1941,6 @@ void _ui_drawMenuChannel(ui_state_t* ui_state)
               currentLanguage->channels);
     _ui_drawMenuList(ui_state->menu_selected, _ui_getChannelOfModeName);
 }
-
-#ifdef UI_CALL_HISTORY
-/* In ui_modes.c */
-extern int _ui_historyCount(uint8_t mode);
-
-/* Menu > Saved calls: each mode's calls; TETRA's are the calls list */
-/* As historyModes in ui.c, in the order of the modes */
-const uint8_t callsMenuModes[] = { OPMODE_FM, OPMODE_M17,
-#ifdef CONFIG_TETRA
-                                   OPMODE_TETRA,
-#endif
-                                   OPMODE_DMR,
-#ifdef CONFIG_NXDN_RX
-                                   OPMODE_NXDN,
-#endif
-                                 };
-static const char *callsMenuNames[] = { "FM", "M17",
-#ifdef CONFIG_TETRA
-                                        "TETRA",
-#endif
-                                        "DMR",
-#ifdef CONFIG_NXDN_RX
-                                        "NXDN",
-#endif
-                                      };
-#define CALLS_MENU_MODES (sizeof(callsMenuModes) / sizeof(callsMenuModes[0]))
-
-int _ui_getCallsMenuEntry(char *buf, uint8_t max_len, uint8_t index)
-{
-    if (index < CALLS_MENU_MODES) {
-        sniprintf(buf, max_len, "%s calls (%d)", callsMenuNames[index],
-                  _ui_historyCount(callsMenuModes[index]));
-        return 0;
-    }
-    return -1;
-}
-
-void _ui_drawCallsMenu(ui_state_t *ui_state)
-{
-    gfx_clearScreen();
-    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-              color_white, "Saved calls");
-    _ui_drawMenuList(ui_state->menu_selected, _ui_getCallsMenuEntry);
-}
-#endif
 
 void _ui_drawMenuContacts(ui_state_t* ui_state)
 {
@@ -2263,16 +2416,16 @@ static int _ui_getNxdnValueName(char *buf, uint8_t max_len, uint8_t index)
                       nxdnTx_talkgroup(last_state.settings.nxdnTxTg));
             break;
         case NXDN_TX_ID:
-            sniprintf(buf, max_len, "%u",
-                      nxdnTx_unitId(last_state.settings.nxdnTxId));
-            break;
-        case NXDN_POWER: {
-            uint32_t p = last_state.channel.power;
-            if (p % 1000 == 0)
-                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            if(last_state.settings.nxdnTxId == 0)
+                sniprintf(buf, max_len, "Not set");
             else
-                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
-                          (unsigned long)(p % 1000 / 100));
+                sniprintf(buf, max_len, "%u",
+                          (unsigned)last_state.settings.nxdnTxId);
+            break;
+        case NXDN_ADMIT: {
+            static const char *const adm[3] = { "Always", "Ch free", "RAN free" };
+            uint8_t a = last_state.settings.nxdnAdmit;
+            sniprintf(buf, max_len, "%s", adm[(a < 3) ? a : 0]);
             break;
         }
 #endif
@@ -2314,10 +2467,16 @@ static int _ui_getP25ValueName(char *buf, uint8_t max_len, uint8_t index)
         case P25_S_NAC:
             if (last_state.settings.p25Nac == 0)
                 sniprintf(buf, max_len, "Any");
-            else
-                sniprintf(buf, max_len, "%03X",
-                          (unsigned)((last_state.settings.p25Nac - 1u)
-                                     & 0x0FFFu));
+            else {
+                uint16_t nac = (uint16_t)((last_state.settings.p25Nac - 1u)
+                                          & 0x0FFFu);
+                if (nac == 0xF7Eu)
+                    sniprintf(buf, max_len, "F7E any");
+                else if (nac == 0xF7Fu)
+                    sniprintf(buf, max_len, "F7F any");
+                else
+                    sniprintf(buf, max_len, "%03X", (unsigned)nac);
+            }
             break;
         case P25_S_FOLLOW:
             sniprintf(buf, max_len, "%s",
@@ -2328,29 +2487,55 @@ static int _ui_getP25ValueName(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "%s",
                       last_state.settings.p25ShowEnc ? "Show" : "Skip");
             break;
-#ifdef CONFIG_P25_TX
-        case P25_S_TX_NAC:
-            sniprintf(buf, max_len, "%03X",
-                      (unsigned)p25Tx_nac(last_state.settings.p25TxNac));
+        case P25_S_TG_LIST:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.p25MonitorAll ? "All" : "Allow");
             break;
+        case P25_S_CLEAR_LO:
+            sniprintf(buf, max_len, "(%u)",
+                      (unsigned)p25Status_lockoutCount());
+            break;
+        case P25_S_HANG: {
+            static const char *const hNames[4] = { "1.5 s", "0 s", "3 s", "5 s" };
+            sniprintf(buf, max_len, "%s",
+                      hNames[last_state.settings.p25HangIdx & 3]);
+            break;
+        }
+        case P25_S_EMERG:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.p25EmergAny ? currentLanguage->on
+                                                      : currentLanguage->off);
+            break;
+        case P25_S_PRIV:
+            sniprintf(buf, max_len, "%s",
+                      last_state.settings.p25FollowUu ? currentLanguage->on
+                                                      : "Skip");
+            break;
+#ifdef CONFIG_P25_TX
+        case P25_S_TX_NAC: {
+            uint16_t nac = p25Tx_nac(last_state.settings.p25TxNac);
+            if (nac == 0xF7Eu)
+                sniprintf(buf, max_len, "F7E any");
+            else if (nac == 0xF7Fu)
+                sniprintf(buf, max_len, "F7F any");
+            else
+                sniprintf(buf, max_len, "%03X", (unsigned)nac);
+            break;
+        }
         case P25_S_TX_TG:
             sniprintf(buf, max_len, "%u",
                       (unsigned)p25Tx_talkgroup(last_state.settings.p25TxTg));
             break;
         case P25_S_TX_ID:
-            sniprintf(buf, max_len, "%lu",
-                      (unsigned long)p25Tx_radioId(last_state.settings.p25TxId,
-                                                   last_state.settings.dmrTxId));
-            break;
-        case P25_S_POWER: {
-            uint32_t p = last_state.channel.power;
-            if (p % 1000 == 0)
-                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+            if (last_state.settings.p25TxId == 0
+                && last_state.settings.dmrTxId == 0)
+                sniprintf(buf, max_len, "Not set");
             else
-                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
-                          (unsigned long)(p % 1000 / 100));
+                sniprintf(buf, max_len, "%lu",
+                          (unsigned long)p25Tx_radioId(
+                              last_state.settings.p25TxId,
+                              last_state.settings.dmrTxId));
             break;
-        }
 #endif
         default:
             break;
@@ -2369,6 +2554,7 @@ void _ui_drawSettingsP25(ui_state_t *ui_state)
             || ui_state->menu_selected == P25_S_TX_NAC
 #endif
            )) {
+        static const color_t muted = { 150, 150, 150, 255 };
         uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
         uint16_t rect_height =
             (CONFIG_SCREEN_HEIGHT - (layout.top_h + layout.bottom_h)) / 2;
@@ -2384,6 +2570,9 @@ void _ui_drawSettingsP25(ui_state_t *ui_state)
         gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
                       layout.horizontal_pad, layout.input_font,
                       TEXT_ALIGN_CENTER, color_white, ui_state->new_callsign);
+        point_t hint = { 0, (uint16_t)(CONFIG_SCREEN_HEIGHT - 3) };
+        gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, muted,
+                  "2:ABC 3:DEF UP/DN:del");
         return;
     }
     _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
@@ -2427,15 +2616,6 @@ static int _ui_getYsfValueName(char *buf, uint8_t max_len, uint8_t index)
             ysfTx_radioId(last_state.settings.ysfRadioId, rid);
             rid[5] = '\0';
             sniprintf(buf, max_len, "%s", rid);
-            break;
-        }
-        case S_YSF_POWER: {
-            uint32_t p = last_state.channel.power;
-            if (p % 1000 == 0)
-                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
-            else
-                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
-                          (unsigned long)(p % 1000 / 100));
             break;
         }
 #endif
@@ -2492,12 +2672,29 @@ static int _ui_getDstarValueName(char *buf, uint8_t max_len, uint8_t index)
         return -1;
     switch (index) {
 #ifdef CONFIG_DSTAR_TX
-        case S_DSTAR_UR:
+        case S_DSTAR_CALLSIGN:
             sniprintf(buf, max_len, "%s",
-                      last_state.settings.dstarTxUr[0] != '\0'
-                          ? last_state.settings.dstarTxUr
-                          : "CQCQCQ");
+                      callsign_isSet(last_state.settings.callsign)
+                          ? last_state.settings.callsign
+                          : "Not set");
             break;
+        case S_DSTAR_HOTSPOT:
+            sniprintf(buf, max_len, "Set B/G");
+            break;
+        case S_DSTAR_UR: {
+            const char *ur = last_state.settings.dstarTxUr;
+            if (ur[0] == '\0')
+                sniprintf(buf, max_len, "CQCQCQ");
+            else if (strcmp(ur, "       U") == 0)
+                sniprintf(buf, max_len, "Unlink (U)");
+            else if (strcmp(ur, "       I") == 0)
+                sniprintf(buf, max_len, "Info (I)");
+            else if (strcmp(ur, "       E") == 0)
+                sniprintf(buf, max_len, "Echo (E)");
+            else
+                sniprintf(buf, max_len, "%s", ur);
+            break;
+        }
         case S_DSTAR_RPT1:
             sniprintf(buf, max_len, "%s",
                       last_state.settings.dstarTxRpt1[0] != '\0'
@@ -2510,15 +2707,16 @@ static int _ui_getDstarValueName(char *buf, uint8_t max_len, uint8_t index)
                           ? last_state.settings.dstarTxRpt2
                           : "Direct");
             break;
-        case S_DSTAR_POWER: {
-            uint32_t p = last_state.channel.power;
-            if (p % 1000 == 0)
-                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000));
+        case S_DSTAR_TEXT:
+            if (last_state.settings.M17_meta_text[0] == '\0')
+                sniprintf(buf, max_len, "None");
+            else if (strlen(last_state.settings.M17_meta_text) > 7)
+                sniprintf(buf, max_len, "%.7s*",
+                          last_state.settings.M17_meta_text);
             else
-                sniprintf(buf, max_len, "%lu.%lu W", (unsigned long)(p / 1000),
-                          (unsigned long)(p % 1000 / 100));
+                sniprintf(buf, max_len, "%s",
+                          last_state.settings.M17_meta_text);
             break;
-        }
 #else
         case S_DSTAR_MODE:
             sniprintf(buf, max_len, "RX only");
@@ -2536,15 +2734,33 @@ void _ui_drawSettingsDstar(ui_state_t *ui_state)
     gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
               color_white, "D-STAR");
 #ifdef CONFIG_DSTAR_TX
+    if (ui_state->edit_mode && (ui_state->menu_selected == S_DSTAR_TEXT)) {
+        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
+        uint16_t rect_height =
+            (CONFIG_SCREEN_HEIGHT - (layout.top_h + layout.bottom_h)) / 2;
+        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
+                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
+        gfx_printLine(1, 4, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.menu_font, TEXT_ALIGN_LEFT,
+                      color_white, "TX text");
+        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
+        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.menu_font,
+                      TEXT_ALIGN_CENTER, color_white, ui_state->new_meta_text);
+        return;
+    }
     if (ui_state->edit_mode
-        && (ui_state->menu_selected == S_DSTAR_UR
+        && (ui_state->menu_selected == S_DSTAR_CALLSIGN
+            || ui_state->menu_selected == S_DSTAR_UR
             || ui_state->menu_selected == S_DSTAR_RPT1
             || ui_state->menu_selected == S_DSTAR_RPT2)) {
-        const char *label = (ui_state->menu_selected == S_DSTAR_UR)
-                                ? "UR Callsign"
-                                : (ui_state->menu_selected == S_DSTAR_RPT1)
-                                      ? "RPT1"
-                                      : "RPT2";
+        const char *label = (ui_state->menu_selected == S_DSTAR_CALLSIGN)
+                                ? "Callsign"
+                                : (ui_state->menu_selected == S_DSTAR_UR)
+                                      ? "UR Callsign"
+                                      : (ui_state->menu_selected == S_DSTAR_RPT1)
+                                            ? "RPT1"
+                                            : "RPT2";
         uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
         uint16_t rect_height =
             (CONFIG_SCREEN_HEIGHT - (layout.top_h + layout.bottom_h)) / 2;
@@ -2564,6 +2780,58 @@ void _ui_drawSettingsDstar(ui_state_t *ui_state)
     _ui_drawMenuListValue(ui_state, ui_state->menu_selected,
                           _ui_getDstarEntryName, _ui_getDstarValueName);
 }
+
+#ifdef CONFIG_DSTAR_TX
+void _ui_drawDstarRefPick(ui_state_t *ui_state)
+{
+    static const char *const pfxs[3] = { "REF", "XRF", "DCS" };
+    static const color_t muted = { 150, 150, 150, 255 };
+    const char *pfx = pfxs[(ui_state->dstar_ref_prefix < 3u)
+                               ? ui_state->dstar_ref_prefix : 0u];
+    uint16_t num = (ui_state->dstar_ref_num >= 1u
+                    && ui_state->dstar_ref_num <= 999u)
+                       ? ui_state->dstar_ref_num : 1u;
+    char mod = (ui_state->dstar_ref_mod >= 1u && ui_state->dstar_ref_mod <= 4u)
+                   ? (char)('A' + ui_state->dstar_ref_mod - 1u) : 'C';
+    char numStr[8], modStr[4];
+    sniprintf(numStr, sizeof(numStr), "%03u", (unsigned)num);
+    sniprintf(modStr, sizeof(modStr), "%c", mod);
+
+    gfx_clearScreen();
+    gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+              color_white, "Link reflector");
+
+    const char *parts[4] = { pfx, numStr, modStr, "L" };
+    const fontSize_t font = FONT_SIZE_12PT;
+    uint16_t totalW = 0;
+    uint16_t widths[4];
+    for (int i = 0; i < 4; i++) {
+        widths[i] = gfx_getTextWidth(font, parts[i]) + ((i < 3) ? 8 : 4);
+        totalW += widths[i];
+    }
+    int16_t x = (int16_t)((CONFIG_SCREEN_WIDTH - totalW) / 2);
+    if (x < 2)
+        x = 2;
+    uint16_t y = layout.line3_pos.y;
+    uint16_t h = gfx_getFontHeight(font);
+    for (int i = 0; i < 4; i++) {
+        bool sel = (i == ui_state->dstar_ref_field);
+        if (sel) {
+            point_t r = { (uint16_t)(x - 1), (uint16_t)(y - h + 2) };
+            gfx_drawRect(r, widths[i] - 2, h + 4, yellow_fab413, true);
+        }
+        point_t p = { (uint16_t)(x + 2), y };
+        gfx_print(p, font, TEXT_ALIGN_LEFT,
+                  sel ? color_black : (i == 3 ? muted : color_white),
+                  "%s", parts[i]);
+        x += (int16_t)widths[i];
+    }
+
+    point_t hint = { 0, (uint16_t)(CONFIG_SCREEN_HEIGHT - 3) };
+    gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, muted,
+              "^v:chg *#:fld OK:link");
+}
+#endif
 #endif
 
 /* Menu > Dual watch */
@@ -2685,10 +2953,10 @@ void _ui_drawCheditList(ui_state_t *ui_state)
 {
     cheditUi = ui_state;
     gfx_clearScreen();
-    if (ui_state->chedit_status[0] != '\0'
-        && (getTick() - ui_state->chedit_status_tick) < 3000) {
+    if (ui_state->chedit_jump_digits > 0) {
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-                  yellow_fab413, "%s", ui_state->chedit_status);
+                  yellow_fab413, "Go to M%u",
+                  (unsigned)ui_state->chedit_jump);
     } else {
         gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
                   color_white, "Channel edit");
@@ -2708,7 +2976,11 @@ static int _ui_cheditActionEntry(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "Edit fields");
             break;
         case CHEDIT_ACT_SAVE_VFO:
-            sniprintf(buf, max_len, "Save VFO here");
+            if (cheditUi->chedit_overwrite_armed)
+                sniprintf(buf, max_len, "Overwrite M%u? OK",
+                          (unsigned)(cheditUi->chedit_slot + 1));
+            else
+                sniprintf(buf, max_len, "Save VFO here");
             break;
         case CHEDIT_ACT_GOTO:
             sniprintf(buf, max_len, "Go to channel");
@@ -2754,12 +3026,16 @@ static int _ui_cheditFormEntry(char *buf, uint8_t max_len, uint8_t index)
         case CHEDIT_F_RX_ONLY:    sniprintf(buf, max_len, "RX Only"); break;
         case CHEDIT_F_FM_RX_TONE: sniprintf(buf, max_len, "RX Tone"); break;
         case CHEDIT_F_FM_TX_TONE: sniprintf(buf, max_len, "TX Tone"); break;
-        case CHEDIT_F_DMR_CC:     sniprintf(buf, max_len, "CC"); break;
-        case CHEDIT_F_DMR_SLOT:   sniprintf(buf, max_len, "Slot"); break;
-        case CHEDIT_F_P25_NAC:    sniprintf(buf, max_len, "NAC"); break;
-        case CHEDIT_F_YSF_DGID:   sniprintf(buf, max_len, "DG-ID"); break;
-        case CHEDIT_F_M17_CAN:    sniprintf(buf, max_len, "CAN"); break;
-        case CHEDIT_F_SAVE:       sniprintf(buf, max_len, "[ Save Channel ]"); break;
+        case CHEDIT_F_DMR_CC:       sniprintf(buf, max_len, "CC"); break;
+        case CHEDIT_F_DMR_SLOT:     sniprintf(buf, max_len, "Slot"); break;
+        case CHEDIT_F_DMR_TX_TG:    sniprintf(buf, max_len, "TX TG"); break;
+        case CHEDIT_F_NXDN_RAN:     sniprintf(buf, max_len, "RAN"); break;
+        case CHEDIT_F_NXDN_TX_TG:   sniprintf(buf, max_len, "TX TG"); break;
+        case CHEDIT_F_P25_NAC:      sniprintf(buf, max_len, "NAC"); break;
+        case CHEDIT_F_YSF_DGID:     sniprintf(buf, max_len, "RX DG-ID"); break;
+        case CHEDIT_F_YSF_TX_DGID:  sniprintf(buf, max_len, "TX DG-ID"); break;
+        case CHEDIT_F_M17_CAN:      sniprintf(buf, max_len, "CAN"); break;
+        case CHEDIT_F_SAVE:         sniprintf(buf, max_len, "[ Save Channel ]"); break;
         default:                  return -1;
     }
     return 0;
@@ -2804,9 +3080,12 @@ static int _ui_cheditFormValue(char *buf, uint8_t max_len, uint8_t index)
             break;
         case CHEDIT_F_POWER: {
             uint32_t p = ui_chedit_ch.power;
-            sniprintf(buf, max_len, "%lu.%lu W",
-                      (unsigned long)(p / 1000U),
-                      (unsigned long)(p % 1000U / 100U));
+            if (p % 1000U == 0)
+                sniprintf(buf, max_len, "%lu W", (unsigned long)(p / 1000U));
+            else
+                sniprintf(buf, max_len, "%lu.%lu W",
+                          (unsigned long)(p / 1000U),
+                          (unsigned long)(p % 1000U / 100U));
             break;
         }
         case CHEDIT_F_RX_ONLY:
@@ -2833,6 +3112,27 @@ static int _ui_cheditFormValue(char *buf, uint8_t max_len, uint8_t index)
             sniprintf(buf, max_len, "TS%u",
                       (unsigned)(ui_chedit_ch.dmr.dmr_timeslot == 2 ? 2 : 1));
             break;
+        case CHEDIT_F_DMR_TX_TG:
+            if (ui_chedit_ch.dmr.txTg == 0)
+                sniprintf(buf, max_len, "Default");
+            else
+                sniprintf(buf, max_len, "%lu",
+                          (unsigned long)ui_chedit_ch.dmr.txTg);
+            break;
+        case CHEDIT_F_NXDN_RAN:
+            if (ui_chedit_ch.nxdn.ran == 0)
+                sniprintf(buf, max_len, "Any");
+            else
+                sniprintf(buf, max_len, "%u",
+                          (unsigned)(ui_chedit_ch.nxdn.ran - 1u));
+            break;
+        case CHEDIT_F_NXDN_TX_TG:
+            if (ui_chedit_ch.nxdn.txTg == 0)
+                sniprintf(buf, max_len, "Default");
+            else
+                sniprintf(buf, max_len, "%u",
+                          (unsigned)ui_chedit_ch.nxdn.txTg);
+            break;
         case CHEDIT_F_P25_NAC: {
             uint16_t nac = ui_chedit_ch.p25.rxNac;
             if (nac == 0)
@@ -2848,6 +3148,13 @@ static int _ui_cheditFormValue(char *buf, uint8_t max_len, uint8_t index)
                 sniprintf(buf, max_len, "%02u",
                           (unsigned)ui_chedit_ch.ysf.rxDgId);
             break;
+        case CHEDIT_F_YSF_TX_DGID:
+            if (ui_chedit_ch.ysf.txDgId == 0)
+                sniprintf(buf, max_len, "Default");
+            else
+                sniprintf(buf, max_len, "%02u",
+                          (unsigned)(ui_chedit_ch.ysf.txDgId - 1u));
+            break;
         case CHEDIT_F_M17_CAN:
             sniprintf(buf, max_len, "%u", (unsigned)ui_chedit_ch.m17.rxCan);
             break;
@@ -2862,6 +3169,7 @@ static int _ui_cheditFormValue(char *buf, uint8_t max_len, uint8_t index)
 
 void _ui_drawCheditForm(ui_state_t *ui_state)
 {
+    static const color_t muted = { 150, 150, 150, 255 };
     cheditUi = ui_state;
     gfx_clearScreen();
     if (ui_state->chedit_naming) {
@@ -2877,6 +3185,26 @@ void _ui_drawCheditForm(ui_state_t *ui_state)
         gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
                       layout.horizontal_pad, layout.menu_font,
                       TEXT_ALIGN_CENTER, color_white, ui_state->new_name);
+        point_t hint = { 0, (uint16_t)(CONFIG_SCREEN_HEIGHT - 3) };
+        gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, muted,
+                  "1-9 type ^v del OK save");
+        return;
+    }
+    if (ui_state->chedit_hex_edit) {
+        gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
+                  color_white, "P25 NAC (hex)");
+        uint16_t rect_width = CONFIG_SCREEN_WIDTH - (layout.horizontal_pad * 2);
+        uint16_t rect_height = (CONFIG_SCREEN_HEIGHT
+                                - (layout.top_h + layout.bottom_h)) / 2;
+        point_t rect_origin = { (CONFIG_SCREEN_WIDTH - rect_width) / 2,
+                                (CONFIG_SCREEN_HEIGHT - rect_height) / 2 };
+        gfx_drawRect(rect_origin, rect_width, rect_height, color_white, false);
+        gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
+                      layout.horizontal_pad, layout.input_font,
+                      TEXT_ALIGN_CENTER, color_white, ui_state->new_callsign);
+        point_t hint = { 0, (uint16_t)(CONFIG_SCREEN_HEIGHT - 3) };
+        gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, muted,
+                  "2:ABC 3:DEF UP/DN:del");
         return;
     }
     gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
@@ -2953,10 +3281,17 @@ void _ui_drawSettingsRadio(ui_state_t* ui_state)
             div    = 1000;
         }
 
-        // NOTE: casts are there only to squelch -Wformat warnings on the
-        // sniprintf.
-        sniprintf(buf, sizeof(buf), "%u.%u", (unsigned int)(ui_state->new_offset / div),
-                                            (unsigned int)(ui_state->new_offset % div));
+        if(div == 1000000)
+            sniprintf(buf, sizeof(buf), "%u.%06u",
+                      (unsigned int)(ui_state->new_offset / div),
+                      (unsigned int)(ui_state->new_offset % div));
+        else if(div == 1000)
+            sniprintf(buf, sizeof(buf), "%u.%03u",
+                      (unsigned int)(ui_state->new_offset / div),
+                      (unsigned int)(ui_state->new_offset % div));
+        else
+            sniprintf(buf, sizeof(buf), "%u",
+                      (unsigned int)ui_state->new_offset);
         stripTrailingZeroes(buf);
 
         gfx_printLine(1, 1, layout.top_h, CONFIG_SCREEN_HEIGHT - layout.bottom_h,
@@ -3145,7 +3480,8 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
     char width[8]  = "";
     char power[8]  = "-";
     char light[8]  = "";
-    char sql[8]    = "";
+    char sql[12]   = "";
+    char monRev[12] = "";
     const char *mode = "";
 
     if(fm)
@@ -3164,7 +3500,19 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
 #else
     dmr = false;
 #endif
-    sniprintf(sql, sizeof(sql), "%u", last_state.settings.sqlLevel);
+    if(last_state.settings.sqlLevel == 0)
+        sniprintf(sql, sizeof(sql), "Off");
+    else
+        sniprintf(sql, sizeof(sql), "%u %ld",
+                  (unsigned)last_state.settings.sqlLevel,
+                  (long)sql_levelToDbm(last_state.settings.sqlLevel));
+    if(last_state.monitor)
+        sniprintf(monRev, sizeof(monRev), "MON");
+    else if(fm && (ch->rx_frequency != ch->tx_frequency) && last_state.reverse)
+        sniprintf(monRev, sizeof(monRev), "REV");
+    else
+        sniprintf(monRev, sizeof(monRev), "%s",
+                  macro_latched ? "latch" : "held");
 
     if(ch->power > 0)
     {
@@ -3219,20 +3567,15 @@ static bool _ui_drawMacroGrid(ui_state_t *ui_state)
         {0, 2, 2, "7-", "+8", "light", light, hasLight, 6},
         {2, 2, 1, "9", NULL, "keypad",
          ui_state->input_locked ? "unlock" : "lock", true, 8},
-        {0, 3, 1, NULL, NULL, "squelch", sql, fm, -1},
-#if defined(CONFIG_SPECTRUM) && defined(CONFIG_TETRA_LOG)
-        // 0: the spectrum view in FM, else sending the TETRA log
-        {1, 3, 1, "0", NULL, fm ? "scope" : "log", fm ? "band" : "send",
-         true, -1},
-#elif defined(CONFIG_SPECTRUM)
-        {1, 3, 1, "0", NULL, "scope", "band", fm, -1},
+        {0, 3, 1, "^v", NULL, "sql", sql, fm, -1},
+#if defined(CONFIG_SPECTRUM)
+        {1, 3, 1, "0", NULL, "scope", "band", true, -1},
 #elif defined(CONFIG_TETRA_LOG)
         {1, 3, 1, "0", NULL, "log", "send", true, -1},
 #else
         {1, 3, 1, NULL, NULL, "", NULL, false, -1},
 #endif
-        {2, 3, 1, NULL, NULL, "side key",
-         macro_latched ? "latched" : "held", true, -1},
+        {2, 3, 1, "*", "#", fm ? "Mn/Rv" : "Moni", monRev, true, -1},
     };
 
     for(size_t i = 0; i < sizeof(cells) / sizeof(cells[0]); i++)

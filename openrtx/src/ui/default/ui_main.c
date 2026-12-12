@@ -16,6 +16,15 @@
 #include "core/utils.h"
 #include "ui/utils.h"
 #include "rtx/rtx.h"
+#ifdef CONFIG_CHLIST
+#include "core/chlist.h"
+#endif
+#ifdef CONFIG_DMR_RX
+#include "protocols/DMR/DmrStatus.h"
+#endif
+#ifdef CONFIG_NXDN_RX
+#include "protocols/NXDN/NxdnStatus.h"
+#endif
 #ifdef CONFIG_P25
 #include "protocols/P25/P25Status.h"
 #endif
@@ -36,9 +45,6 @@ static uint16_t topFreeLeft, topFreeRight = CONFIG_SCREEN_WIDTH;
 #include "protocols/TETRA/TetraSpeech.h"
 #ifdef CONFIG_TETRA_CALLREC
 #include "protocols/TETRA/TetraCallStore.h"
-#endif
-#ifdef CONFIG_CHLIST
-#include "core/chlist.h"
 #endif
 
 /* An SDS text stays on the main screen this long */
@@ -491,15 +497,26 @@ static void _ui_drawTetraIdle(const struct tetraStatus *ts, bool memory)
     uint16_t width = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad;
 
     if (!ts->sync) {
-        // The channel being tried, by name if it is in the list
+        // The channel being tried, with clear signal/sync diagnosis
         _ui_tetraBigLine(big, FONT_SIZE_16PT, "T ", tetraMuted,
                          ts->searching ? "scanning" : "searching",
                          ts->searching ? tetraWarn : tetraMuted);
-        if (_ui_tetraChannelName(freq, where, sizeof(where)))
-            _ui_tetraFit(text, sizeof(text), layout.line4_font, width, "",
-                         where, "");
-        else
-            snprintf(text, sizeof(text), "%s%s", channel, freqStr);
+        if (ts->searching) {
+            if (_ui_tetraChannelName(freq, where, sizeof(where)))
+                _ui_tetraFit(text, sizeof(text), layout.line4_font, width, "",
+                             where, "");
+            else
+                snprintf(text, sizeof(text), "%s%s", channel, freqStr);
+        } else if (last_state.rssi <= -115) {
+            snprintf(text, sizeof(text), "No signal (%ld dBm)",
+                     (long)last_state.rssi);
+        } else if (ts->phaseErr > 0 && ts->phaseErr < 100) {
+            snprintf(text, sizeof(text), "Syncing (err %u%%)",
+                     (unsigned)ts->phaseErr);
+        } else {
+            snprintf(text, sizeof(text), "Signal %ld dBm, no TETRA",
+                     (long)last_state.rssi);
+        }
         gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, tetraMuted,
                   "%s", text);
         return;
@@ -558,9 +575,17 @@ static void _ui_drawTetraIdle(const struct tetraStatus *ts, bool memory)
     gfx_print(small, layout.line4_font, TEXT_ALIGN_CENTER, tetraMuted,
               "%s", text);
 
-    if (ts->airEncryption)
+    if (ts->airEncryption) {
+        static uint32_t lastEncFreq;
+        static uint16_t lastEncLa;
+        if ((ts->dlFreq != lastEncFreq) || (ts->la != lastEncLa)) {
+            lastEncFreq = ts->dlFreq;
+            lastEncLa = ts->la;
+            ui_toast("Cell encrypted (no audio)", 3000, UI_TOAST_WARN);
+        }
         gfx_print(small, layout.line4_font, TEXT_ALIGN_RIGHT, tetraWarn,
-                  "enc");
+                  "ENC");
+    }
 }
 
 /**
@@ -886,16 +911,38 @@ static void _ui_activityTime(char *buf, size_t len, uint32_t ms)
                  (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
 }
 
-/** Calls and when last heard: "12 calls, 3m ago" or "talking now" */
+/** Format HH:MM from network clock for a past event ageMs ago */
+static bool _ui_tetraClockHm(char *buf, size_t len, long long ageMs)
+{
+    uint16_t yr, dy;
+    uint32_t sec;
+    bool loc;
+    if ((ageMs < 0) || (ageMs >= 86400000LL)
+        || !tetraStatus_timeNow(&yr, &dy, &sec, &loc))
+        return false;
+    int32_t s = ((int32_t)sec - (int32_t)(ageMs / 1000LL)) % 86400;
+    if (s < 0)
+        s += 86400;
+    snprintf(buf, len, "%02lu:%02lu", (unsigned long)(s / 3600),
+             (unsigned long)((s / 60) % 60));
+    return true;
+}
+
+/** Calls and when last heard: "12 calls, 14:22" or "12 calls, 3m ago" */
 static void _ui_activityLine(char *buf, size_t len,
                              const struct tetraActivityEntry *e,
                              long long now)
 {
-    char age[12];
+    char age[12], hm[8];
 
     if (e->talking) {
         snprintf(buf, len, "%u call%s, talking now", e->calls,
                  e->calls == 1 ? "" : "s");
+        return;
+    }
+    if (_ui_tetraClockHm(hm, sizeof(hm), now - e->last)) {
+        snprintf(buf, len, "%u call%s, %s", e->calls,
+                 e->calls == 1 ? "" : "s", hm);
         return;
     }
     _ui_tetraAge(age, sizeof(age), now - e->last);
@@ -955,10 +1002,20 @@ void _ui_drawTetraActivity(ui_state_t *ui_state)
         gfx_print(right, layout.menu_font, TEXT_ALIGN_RIGHT, ink, "%s", talk);
         uint16_t room = CONFIG_SCREEN_WIDTH - 2 * layout.horizontal_pad - 6
                       - _ui_tetraTextWidth(layout.menu_font, talk);
+        point_t left = { layout.horizontal_pad, pos.y };
+        bool ign = tetraIds_isIgnored(e.dst);
+        bool sv = tetraIds_isSaved(e.dst);
+        if (ign || sv) {
+            const char *tag = ign ? "X " : "S ";
+            color_t tc = selected ? color_black : (ign ? tetraPoor : tetraVoice);
+            gfx_print(left, layout.menu_font, TEXT_ALIGN_LEFT, tc, "%s", tag);
+            uint16_t tw = _ui_tetraTextWidth(layout.menu_font, tag);
+            left.x += tw;
+            room = (room > tw) ? (room - tw) : 0;
+        }
         _ui_tetraSsiName(name, sizeof(name), e.dst, e.group);
         _ui_tetraFit(fitted, sizeof(fitted), layout.menu_font, room, "", name,
                      "");
-        point_t left = { layout.horizontal_pad, pos.y };
         gfx_print(left, layout.menu_font, TEXT_ALIGN_LEFT, ink, "%s", fitted);
 
         _ui_activityLine(line, sizeof(line), &e, now);
@@ -987,10 +1044,16 @@ void _ui_drawTetraActivityDetail(ui_state_t *ui_state)
     }
 
     _ui_tetraSsiName(name, sizeof(name), e.dst, e.group);
-    _ui_tetraFit(fitted, sizeof(fitted), layout.top_font, width, "", name,
+    const char *pfx = tetraIds_isIgnored(e.dst) ? "[X] "
+                    : tetraIds_isSaved(e.dst)   ? "[S] "
+                                                : "";
+    _ui_tetraFit(fitted, sizeof(fitted), layout.top_font, width, pfx, name,
                  "");
     gfx_print(layout.top_pos, layout.top_font, TEXT_ALIGN_CENTER,
-              e.group ? tetraGroup : color_white, "%s", fitted);
+              tetraIds_isIgnored(e.dst) ? tetraPoor
+              : e.group                 ? tetraGroup
+                                        : color_white,
+              "%s", fitted);
 
     point_t pos = { layout.horizontal_pad, layout.line1_pos.y };
     _ui_activityTime(talk, sizeof(talk), e.talkMs);
@@ -1044,13 +1107,13 @@ void _ui_drawTetraActivityDetail(ui_state_t *ui_state)
     }
 
     point_t l = { left, labelY };
-    gfx_print(l, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, tetraMuted, "24h ago");
+    gfx_print(l, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, tetraMuted, "24h");
     point_t r = { layout.horizontal_pad, labelY };
     gfx_print(r, FONT_SIZE_6PT, TEXT_ALIGN_RIGHT, tetraMuted, "now");
-    snprintf(line, sizeof(line), "%u/%u", ui_state->activity_sel + 1,
-             tetraStatus_activityCount());
+    snprintf(line, sizeof(line), "*:ign #:save %u/%u",
+             ui_state->activity_sel + 1, tetraStatus_activityCount());
     point_t c = { 0, labelY };
-    gfx_print(c, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraMuted, "%s", line);
+    gfx_print(c, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraText, "%s", line);
 }
 
 /**
@@ -1210,11 +1273,54 @@ uint8_t _ui_callListModeGet(void)
     return callsMode;
 }
 
-#ifdef CONFIG_TETRA_CALLREC
-/** The saved calls of a mode other than TETRA, newest first */
+/** Calls of a mode other than TETRA: RAM recent (DMR/NXDN) + saved calls */
 static uint16_t _ui_callListOther(struct uiCall *out, uint16_t max)
 {
     uint16_t n = 0;
+
+#ifdef CONFIG_DMR_RX
+    if (callsMode == OPMODE_DMR) {
+        struct dmrStatus ds;
+        dmr_getStatus(&ds);
+        for (uint8_t i = 0; i < ds.nRecent && n < max; i++) {
+            const struct dmrStatusCall *rc = &ds.recent[i];
+            struct uiCall *c = &out[n++];
+            memset(c, 0, sizeof(*c));
+            c->mode = OPMODE_DMR;
+            c->dst = rc->call.ids ? rc->call.dst : 0;
+            c->src = rc->call.ids ? rc->call.src : 0;
+            c->group = rc->call.group;
+            c->encrypted = rc->call.encrypted && !rc->decrypted;
+            c->voice = true;
+            c->recent = (int8_t)i;
+            c->tick = rc->last;
+            c->first = rc->start;
+        }
+    }
+#endif
+#ifdef CONFIG_NXDN_RX
+    if (callsMode == OPMODE_NXDN) {
+        struct nxdnStatus ns;
+        nxdn_getStatus(&ns);
+        for (uint8_t i = 0; i < ns.nRecent && n < max; i++) {
+            const struct nxdnStatusCall *rc = &ns.recent[i];
+            struct uiCall *c = &out[n++];
+            memset(c, 0, sizeof(*c));
+            c->mode = OPMODE_NXDN;
+            c->dst = rc->call.ids ? rc->call.dst : 0;
+            c->src = rc->call.ids ? rc->call.src : 0;
+            c->group = rc->call.group;
+            c->encrypted = (rc->call.cipher != 0);
+            c->voice = true;
+            c->recent = (int8_t)i;
+            c->tick = rc->last;
+            c->first = rc->start;
+        }
+    }
+#endif
+
+#ifdef CONFIG_TETRA_CALLREC
+    uint16_t recent = n;
     uint16_t count = callStore_count();
     for (uint16_t k = 0; k < count && n < max; k++) {
         struct callStoreInfo ci;
@@ -1222,20 +1328,32 @@ static uint16_t _ui_callListOther(struct uiCall *out, uint16_t max)
             break;
         if (callStore_mode(&ci) != callsMode)
             continue;
-        struct uiCall *c = &out[n++];
-        memset(c, 0, sizeof(*c));
-        c->mode = callsMode;
-        c->dst = ci.dst;
-        c->src = ci.talkers[0];
-        if (callsMode == OPMODE_M17) {
-            c->dstHi = ci.la;
-            c->srcHi = (uint16_t)ci.talkers[1];
-        }
-        c->group = (ci.flags & CALLSTORE_GROUP) != 0;
-        c->voice = true;
-        c->recent = -1;
         long long tick = 0;
-        c->tick = tetraCallRec_heardAt(ci.seq, &tick) ? tick : 0;
+        bool heard = tetraCallRec_heardAt(ci.seq, &tick);
+        struct uiCall *c = NULL;
+        for (uint16_t r = 0; heard && r < recent && c == NULL; r++) {
+            struct uiCall *m = &out[r];
+            if (!m->saved && m->dst == ci.dst && tick >= m->first - 5000
+                && tick <= m->tick + 5000)
+                c = m;
+        }
+        if (c == NULL) {
+            c = &out[n++];
+            memset(c, 0, sizeof(*c));
+            c->mode = callsMode;
+            c->dst = ci.dst;
+            c->src = ci.talkers[0];
+            if (callsMode == OPMODE_M17) {
+                c->dstHi = ci.la;
+                c->srcHi = (uint16_t)ci.talkers[1];
+            }
+            c->group = (ci.flags & CALLSTORE_GROUP) != 0;
+            c->voice = true;
+            c->recent = -1;
+            c->tick = heard ? tick : 0;
+        }
+        if (c->src == 0)
+            c->src = ci.talkers[0];
         c->saved = true;
         c->seq = ci.seq;
         c->frames = ci.frames;
@@ -1243,9 +1361,19 @@ static uint16_t _ui_callListOther(struct uiCall *out, uint16_t max)
         c->day = ci.dayOfYear;
         c->sec = ci.secOfDay;
     }
+#endif
+
+    for (uint16_t i = 1; i < n; i++) {
+        struct uiCall t = out[i];
+        uint16_t j = i;
+        while (j > 0 && out[j - 1].tick < t.tick) {
+            out[j] = out[j - 1];
+            j--;
+        }
+        out[j] = t;
+    }
     return n;
 }
-#endif
 
 /** An M17 callsign from its base 40 code; "ALL" for none */
 static void _ui_m17Callsign(char *buf, size_t len, uint64_t code)
@@ -1298,8 +1426,10 @@ static void _ui_callParty(char *buf, size_t len, const struct uiCall *c,
         case OPMODE_DMR:
         case OPMODE_NXDN: {
 #ifdef CONFIG_CHLIST
-            const char *name = chlist_dmrName(id);
-            if (c->mode == OPMODE_DMR && name != NULL) {
+            const char *name = (c->mode == OPMODE_NXDN)
+                                   ? chlist_nxdnName((uint16_t)id)
+                                   : chlist_dmrName(id);
+            if (name != NULL) {
                 snprintf(buf, len, "%s", name);
                 return;
             }
@@ -1347,10 +1477,8 @@ uint16_t _ui_callList(struct uiCall *out, uint16_t max)
 {
     if (callsMode == OPMODE_NONE)
         return 0; /* No mode's calls are saved */
-#ifdef CONFIG_TETRA_CALLREC
     if (callsMode != OPMODE_TETRA)
         return _ui_callListOther(out, max);
-#endif
     struct tetraStatus ts;
     uint16_t n = 0;
 
@@ -1449,7 +1577,12 @@ static void _ui_callWhen(char *buf, size_t len, const struct uiCall *c,
                          long long now)
 {
     if (c->tick != 0) {
-        char age[16];
+        char age[16], hm[8];
+        if (_ui_tetraClockHm(hm, sizeof(hm), now - c->tick)) {
+            _ui_tetraAge(age, sizeof(age), now - c->tick);
+            snprintf(buf, len, "%s %s", hm, age);
+            return;
+        }
         _ui_tetraAge(age, sizeof(age), now - c->tick);
         snprintf(buf, len, "%s ago", age);
         return;
@@ -1607,6 +1740,21 @@ void _ui_drawTetraRecent(ui_state_t *ui_state)
             uint16_t lock = gfx_getFontHeight(layout.menu_font) + 2;
             left.x += lock;
             room -= lock;
+        }
+        if (c->mode == OPMODE_TETRA) {
+            uint32_t ssi = (c->dst != 0) ? c->dst : c->src;
+            bool ign = (ssi != 0) && tetraIds_isIgnored(ssi);
+            bool sv = (ssi != 0) && tetraIds_isSaved(ssi);
+            if (ign || sv) {
+                const char *tag = ign ? "X " : "S ";
+                color_t tc = selected ? color_black
+                                      : (ign ? tetraPoor : tetraVoice);
+                gfx_print(left, layout.menu_font, TEXT_ALIGN_LEFT, tc, "%s",
+                          tag);
+                uint16_t tw = _ui_tetraTextWidth(layout.menu_font, tag);
+                left.x += tw;
+                room = (room > tw) ? (room - tw) : 0;
+            }
         }
         _ui_callParty(name, sizeof(name), c,
                       c->dst != 0 || c->mode == OPMODE_M17);
@@ -1782,12 +1930,16 @@ void _ui_drawTetraRecentDetail(ui_state_t *ui_state)
     // What the keys do here
     point_t hint = { 0, CONFIG_SCREEN_HEIGHT - 3 };
     const char *keys;
-    if (c.mode != OPMODE_TETRA)
+    if (c.mode == OPMODE_DMR || c.mode == OPMODE_NXDN)
+        keys = c.saved
+             ? (playing ? "OK:stop  #:TX TG" : "OK:play  #:TX TG")
+             : "OK/#:TX TG   ESC:back";
+    else if (c.mode != OPMODE_TETRA)
         keys = playing ? "green: stop   red: back" : "green: play   red: back";
     else if (c.saved)
-        keys = playing ? "green: stop   #: hold" : "green: play   #: hold";
+        keys = playing ? "OK:stop *:ign #:save" : "OK:play *:ign #:save";
     else
-        keys = "green: hold   red: back";
+        keys = "OK:hold *:ign #:save";
     gfx_print(hint, FONT_SIZE_6PT, TEXT_ALIGN_CENTER, tetraText, "%s", keys);
 }
 
@@ -1866,6 +2018,38 @@ static void _ui_fieldTestFill(const struct tetraStatus *ts, rssi_t rssi,
     _ui_fieldTestRow(ts->overruns != 0 ? tetraWarn : color_white,
                      "Resyncs %u, lost %u", ts->resyncs,
                      ts->overruns);
+
+    // CPU budget, speech health & AFC
+    struct tetraDiag d;
+    tetra_getDiag(&d);
+    color_t cpuCol = (d.updateMax >= 28u) ? tetraPoor
+                   : (d.updateMax >= 22u) ? tetraFair
+                                          : color_white;
+    _ui_fieldTestRow(cpuCol, "CPU worst %lu/30 ms",
+                     (unsigned long)d.updateMax);
+#ifdef CONFIG_TETRA_SPEECH
+    if (tetraSpeech_failed()) {
+        _ui_fieldTestRow(tetraPoor, "Speech: off (no mem)");
+    } else {
+        uint32_t sf = 0, sb = 0, so = 0;
+        tetraSpeech_stats(&sf, &sb, &so);
+        unsigned spErr = (sf > 0u) ? (unsigned)(sb * 100u / sf) : 0u;
+        color_t spCol = (spErr >= 30u) ? tetraPoor
+                      : (spErr >= 10u) ? tetraFair
+                                       : tetraGood;
+        _ui_fieldTestRow(spCol, "Speech err %u%%", spErr);
+    }
+#endif
+#ifdef CONFIG_TETRA_AFC
+    _ui_fieldTestRow(color_white, "AFC %+ld Hz (saved %+d)",
+                     (long)tetra_afcApplied(),
+                     (int)last_state.settings.tetraAfcOffset);
+#endif
+    if (ts->dmo) {
+        char dmoStr[32];
+        _ui_formatDmo(dmoStr, sizeof(dmoStr), ts);
+        _ui_fieldTestRow(tetraGroup, "DMO %u-%u %s", ts->mcc, ts->mnc, dmoStr);
+    }
 
     // Serving cell
     if (!ts->cell) {
@@ -1965,6 +2149,7 @@ static void _ui_fieldTestFill(const struct tetraStatus *ts, rssi_t rssi,
     } else if (ts->roamState != TETRA_STATUS_NO_ROAM) {
         _ui_fieldTestRow(tetraMuted, "Not measured yet");
     }
+    _ui_fieldTestRow(tetraText, "#: reset AFC  OK: search");
 }
 
 /**
@@ -2130,12 +2315,16 @@ static uint16_t _ui_drawBatteryPercent(uint16_t right, uint8_t charge)
     const color_t white = { 255, 255, 255, 255 };
     const color_t black = { 0, 0, 0, 255 };
     const color_t green = { 60, 220, 90, 255 };
+    const color_t chgCol = { 60, 230, 180, 255 };
     const color_t amber = { 250, 190, 30, 255 };
     const color_t red = { 240, 60, 50, 255 };
 
     if (charge > 100)
         charge = 100;
-    color_t fill = (charge < 20) ? red : (charge < 50) ? amber : green;
+    color_t fill = last_state.charging ? chgCol
+                 : (charge < 20)       ? red
+                 : (charge < 50)       ? amber
+                                       : green;
 
     point_t body = { (uint16_t)(right - BAT_TIP_W - BAT_W),
                      (uint16_t)((layout.top_h - BAT_H) / 2) };
@@ -2163,10 +2352,13 @@ static uint16_t _ui_drawBatteryPercent(uint16_t right, uint8_t charge)
     if (w > 0)
         gfx_drawRect(f, w, BAT_H - 4, fill, true);
 
-    /* The percentage in the middle, white with a dark outline: it reads on
-     * the fill and on the empty part alike */
-    char text[4];
-    snprintf(text, sizeof(text), "%u", charge);
+    /* The percentage (or CHG while charging) in the middle, white with dark
+     * outline: reads on the fill and on the empty part alike */
+    char text[5];
+    if (last_state.charging)
+        snprintf(text, sizeof(text), "CHG");
+    else
+        snprintf(text, sizeof(text), "%u", charge);
     uint16_t tw = gfx_getTextWidth(FONT_SIZE_6PT, text);
     point_t t = { (uint16_t)(body.x + (BAT_W - tw) / 2 + 1),
                   (uint16_t)(body.y + BAT_H - 3) };
@@ -2196,11 +2388,14 @@ static const color_t topLow = { 240, 60, 50, 255 };
 static uint16_t _ui_drawTopBatteryIcon(uint16_t right, uint8_t charge)
 {
     const uint16_t w = 20, h = 10, tipW = 2, tipH = 4;
+    const color_t chgCol = { 60, 230, 180, 255 };
     if (charge > 100)
         charge = 100;
     point_t body = { (uint16_t)(right - tipW - w),
                      (uint16_t)((layout.top_h - h) / 2) };
-    color_t fill = (charge < 20) ? topLow : color_white;
+    color_t fill = last_state.charging ? chgCol
+                 : (charge < 20)       ? topLow
+                                       : color_white;
 
     gfx_drawRect(body, w, h, color_white, false);
     point_t tip = { (uint16_t)(body.x + w),
@@ -2221,12 +2416,18 @@ static uint16_t _ui_drawTopBatteryIcon(uint16_t right, uint8_t charge)
  */
 static uint16_t _ui_drawTopPercent(uint16_t right, uint8_t charge)
 {
+    const color_t chgCol = { 60, 230, 180, 255 };
     char text[6];
-    snprintf(text, sizeof(text), "%u%%", (charge > 100) ? 100 : charge);
+    if (last_state.charging)
+        snprintf(text, sizeof(text), "CHG");
+    else
+        snprintf(text, sizeof(text), "%u%%", (charge > 100) ? 100 : charge);
     uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, text);
     point_t p = { (uint16_t)(right - w), (uint16_t)(layout.top_pos.y - 2) };
-    gfx_print(p, FONT_SIZE_6PT, TEXT_ALIGN_LEFT,
-              (charge < 20) ? topLow : color_white, "%s", text);
+    color_t col = last_state.charging ? chgCol
+                : (charge < 20)       ? topLow
+                                      : color_white;
+    gfx_print(p, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, col, "%s", text);
     return p.x;
 }
 #endif
@@ -2245,13 +2446,23 @@ void _ui_drawMainTop(ui_state_t * ui_state)
     topFreeRight = CONFIG_SCREEN_WIDTH - layout.horizontal_pad;
 
 #if CONFIG_SCREEN_HEIGHT > 127
-    // Left: the keypad lock
+    // Left: keypad lock and torch indicator
     if (ui_state->input_locked == true) {
         point_t p = { topFreeLeft, layout.top_pos.y };
         gfx_drawSymbol(p, layout.top_symbol_size, TEXT_ALIGN_LEFT,
                        color_white, SYMBOL_LOCK);
         topFreeLeft += 12;
     }
+#ifdef CONFIG_TORCH
+    if (ui_state->torch_on) {
+        point_t b = { (uint16_t)(topFreeLeft + 1),
+                      (uint16_t)((layout.top_h - 6) / 2) };
+        gfx_drawRect(b, 6, 6, yellow_fab413, true);
+        point_t c = { (uint16_t)(b.x + 2), (uint16_t)(b.y + 2) };
+        gfx_drawRect(c, 2, 2, color_white, true);
+        topFreeLeft += 10;
+    }
+#endif
 #endif
 
     // Right: the battery, as set, and the signal bars left of it
@@ -2318,16 +2529,44 @@ void _ui_drawMainTop(ui_state_t * ui_state)
     if (tgPrefix != NULL)
         _ui_tetraTopText(tgPrefix, tgName, tgColor);
 #endif
+#ifdef CONFIG_NXDN_RX
+    if (last_state.channel.mode == OPMODE_NXDN) {
+        uint8_t effRan = (last_state.channel.nxdn.ran != 0)
+                             ? last_state.channel.nxdn.ran
+                             : last_state.settings.nxdnRan;
+        if (effRan != 0) {
+            char nxdnTop[16];
+            snprintf(nxdnTop, sizeof(nxdnTop), "RAN %u",
+                     (unsigned)(effRan - 1u));
+            uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, nxdnTop);
+            int x = ((int)CONFIG_SCREEN_WIDTH - w) / 2;
+            if (x + w > (int)topFreeRight - 5)
+                x = (int)topFreeRight - 5 - w;
+            if (x < (int)topFreeLeft + 2)
+                x = (int)topFreeLeft + 2;
+            point_t pos = { (uint16_t)x, (uint16_t)(layout.top_pos.y - 2) };
+            gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, yellow_fab413,
+                      "%s", nxdnTop);
+        }
+    }
+#endif
 #ifdef CONFIG_P25
     if (last_state.channel.mode == OPMODE_P25) {
-        char p25Top[24] = "";
+        char p25Top[28] = "";
         color_t p25Col = { 110, 220, 110, 255 };
         uint16_t held = p25Status_heldTg();
         uint16_t effNac = (last_state.channel.p25.rxNac != 0)
                               ? last_state.channel.p25.rxNac
                               : last_state.settings.p25Nac;
         if (held != 0) {
-            snprintf(p25Top, sizeof(p25Top), "Hold %u", (unsigned)held);
+            const char *alias = NULL;
+#ifdef CONFIG_CHLIST
+            alias = chlist_p25TgName(held, NULL);
+#endif
+            if (alias != NULL && alias[0] != '\0')
+                snprintf(p25Top, sizeof(p25Top), "Hold %.14s", alias);
+            else
+                snprintf(p25Top, sizeof(p25Top), "Hold %u", (unsigned)held);
             p25Col = yellow_fab413;
         } else if (effNac != 0) {
             snprintf(p25Top, sizeof(p25Top), "NAC %03X",
@@ -2335,6 +2574,13 @@ void _ui_drawMainTop(ui_state_t * ui_state)
         }
         if (p25Top[0] != '\0') {
             uint16_t w = gfx_getTextWidth(FONT_SIZE_6PT, p25Top);
+            uint16_t maxW = (topFreeRight > topFreeLeft + 7)
+                                ? (topFreeRight - topFreeLeft - 7) : 0;
+            size_t len = strlen(p25Top);
+            while (len > 4 && w > maxW) {
+                p25Top[--len] = '\0';
+                w = gfx_getTextWidth(FONT_SIZE_6PT, p25Top);
+            }
             int x = ((int)CONFIG_SCREEN_WIDTH - w) / 2;
             if (x + w > (int)topFreeRight - 5)
                 x = (int)topFreeRight - 5 - w;
@@ -2365,14 +2611,6 @@ void _ui_drawMainTop(ui_state_t * ui_state)
             gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, ysfCol, "%s",
                       ysfTop);
         }
-    }
-#endif
-#ifdef CONFIG_DSTAR
-    if (last_state.channel.mode == OPMODE_DSTAR) {
-        color_t dstarCol = { 90, 200, 255, 255 };
-        point_t pos = { topFreeLeft, (uint16_t)(layout.top_pos.y - 2) };
-        gfx_print(pos, FONT_SIZE_6PT, TEXT_ALIGN_LEFT, dstarCol, "S");
-        topFreeLeft += gfx_getTextWidth(FONT_SIZE_6PT, "S ") + 2;
     }
 #endif
 #ifndef CONFIG_UI_FM_SCREEN
