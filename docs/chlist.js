@@ -56,6 +56,10 @@ export const TF_EVERY = 0x7FFFFFFE;
 export const P25_ALLOW = 0x01;
 export const P25_BLOCK = 0x02;
 export const P25_SAVE = 0x04;
+export const DMR_PRIVATE = 0x02000000;
+export const DMR_BLOCK = 0x04000000;
+export const DMR_PRIO_SHIFT = 27;
+export const DMR_PRIO_MASK = 0x78000000;
 
 const VERSION = 2;
 const HEADER_SIZE = 32;
@@ -76,8 +80,13 @@ const RX_ONLY_FLAG = 0x01;
 const MAX_PRIORITY = 15;
 const SSI_MASK = 0xFFFFFF;
 const NXDN_NAME_FLAG = 0x01000000;
+const DMR_FLAGS_MASK = (DMR_PRIVATE | DMR_BLOCK | DMR_PRIO_MASK) >>> 0;
+const DMR_SORT_MASK = 0x01FFFFFF;
 const P25_CH_SITE = 0x01;
 const P25_NO_SITE = 0xFF;
+const TX_WRAP_RE = /^\s*TX\s*\((.+)\)\s*$/;
+const LCN_WRAP_RE = /^\s*LCN\s*\((.+)\)\s*$/;
+const SYS_WRAP_RE = /^\s*SYS\s*\((.+)\)\s*$/;
 
 const OPMODE_BY_MACRO = Object.freeze({
   OPMODE_FM: OPMODE.FM,
@@ -365,7 +374,17 @@ function buildDmrcBlock(dmrContacts, nxdnContacts, keys) {
     if (contactMap.has(id)) {
       throw new Error(`DMR ID ${id} listed twice`);
     }
-    contactMap.set(id, String(c.name ?? ""));
+    const prio = Number(c.priority ?? 0);
+    if (!Number.isInteger(prio) || prio < 0 || prio > MAX_PRIORITY) {
+      throw new Error(`DMR ID ${id}: priority must be 0 to ${MAX_PRIORITY}`);
+    }
+    const flagsWord = (
+      (c.private ? DMR_PRIVATE : 0)
+      | (c.block ? DMR_BLOCK : 0)
+      | (((prio & 0x0F) << DMR_PRIO_SHIFT) >>> 0)
+    ) >>> 0;
+    const word = ((id & SSI_MASK) | flagsWord) >>> 0;
+    contactMap.set(id, { word, name: String(c.name ?? "") });
   }
   for (const c of nxdnContacts) {
     const id = Number(c.id);
@@ -376,20 +395,21 @@ function buildDmrcBlock(dmrContacts, nxdnContacts, keys) {
     if (contactMap.has(flagged)) {
       throw new Error(`NXDN ID ${id} listed twice`);
     }
-    contactMap.set(flagged, String(c.name ?? ""));
+    contactMap.set(flagged, { word: flagged, name: String(c.name ?? "") });
   }
 
   if (contactMap.size === 0 && keys.length === 0) {
     return null;
   }
 
-  const sortedIds = Array.from(contactMap.keys()).sort((a, b) => a - b);
+  const sortedKeys = Array.from(contactMap.keys()).sort((a, b) => (a & DMR_SORT_MASK) - (b & DMR_SORT_MASK));
   const strtab = new StringTable();
-  const body = new ByteWriter(sortedIds.length * 8 + keys.length * 8);
+  const body = new ByteWriter(sortedKeys.length * 8 + keys.length * 8);
 
-  for (const ident of sortedIds) {
-    const nameOff = strtab.ref(contactMap.get(ident), `contact ${ident & SSI_MASK}`);
-    body.u32(ident);
+  for (const sortKey of sortedKeys) {
+    const entry = contactMap.get(sortKey);
+    const nameOff = strtab.ref(entry.name, `contact ${sortKey & SSI_MASK}`);
+    body.u32(entry.word);
     body.u32(nameOff);
   }
   for (const k of keys) {
@@ -407,7 +427,7 @@ function buildDmrcBlock(dmrContacts, nxdnContacts, keys) {
   const out = new ByteWriter(DMR_HEADER_SIZE + rest.length);
   out.ascii("DMRC");
   out.u16(DMR_VERSION);
-  out.u16(sortedIds.length);
+  out.u16(sortedKeys.length);
   out.u32(DMR_HEADER_SIZE + rest.length);
   out.u32(crc32(rest));
   out.u16(keys.length);
@@ -430,8 +450,13 @@ function buildP25xBlock(p25Tgs, p25Rids, p25Sites) {
     if (!Number.isInteger(tgid) || tgid < 1 || tgid > 0xFFFF) {
       throw new Error(`P25 TG ${tg.tgid}: must be 1 to 65535`);
     }
-    if (tgMap.has(tgid)) {
-      throw new Error(`P25 TG ${tgid} listed twice`);
+    const sysId = Number(tg.sysId ?? 0);
+    if (!Number.isInteger(sysId) || sysId < 0 || sysId > 0xFFFF) {
+      throw new Error(`P25 TG ${tgid}: SYS ID must be 0 to 0xFFFF`);
+    }
+    const compKey = `${tgid}:${sysId}`;
+    if (tgMap.has(compKey)) {
+      throw new Error(`P25 TG ${tgid}${sysId ? ` (SYS 0x${sysId.toString(16).toUpperCase()})` : ""} listed twice`);
     }
     const flags = typeof tg.flags === "number"
       ? (tg.flags & 0xFF)
@@ -443,12 +468,13 @@ function buildP25xBlock(p25Tgs, p25Rids, p25Sites) {
     if (!Number.isInteger(prio) || prio < 0 || prio > MAX_PRIORITY) {
       throw new Error(`P25 TG ${tgid}: priority must be 0 to ${MAX_PRIORITY}`);
     }
-    tgMap.set(tgid, {
+    tgMap.set(compKey, {
+      tgid,
       alias: String(tg.alias ?? tg.name ?? ""),
       flags,
       prio,
       nac: Number(tg.nac ?? 0) & 0xFFFF,
-      sysId: Number(tg.sysId ?? 0) & 0xFFFF,
+      sysId: sysId & 0xFFFF,
     });
   }
 
@@ -464,15 +490,14 @@ function buildP25xBlock(p25Tgs, p25Rids, p25Sites) {
     ridMap.set(rid, String(r.name ?? ""));
   }
 
-  const sortedTgs = Array.from(tgMap.keys()).sort((a, b) => a - b);
+  const sortedTgs = Array.from(tgMap.values()).sort((a, b) => (a.tgid - b.tgid) || (a.sysId - b.sysId));
   const sortedRids = Array.from(ridMap.keys()).sort((a, b) => a - b);
   const strtab = new StringTable();
   const body = new ByteWriter(sortedTgs.length * 12 + sortedRids.length * 8 + p25Sites.length * 16);
 
-  for (const tgid of sortedTgs) {
-    const tg = tgMap.get(tgid);
-    const nameOff = strtab.ref(tg.alias, `P25 TG ${tgid}`);
-    body.u16(tgid);
+  for (const tg of sortedTgs) {
+    const nameOff = strtab.ref(tg.alias, `P25 TG ${tg.tgid}`);
+    body.u16(tg.tgid);
     body.u8(tg.flags);
     body.u8(tg.prio);
     body.u32(nameOff);
@@ -594,6 +619,7 @@ export function compileChannelList(model) {
     let txt = 0;
     let tflags = 0;
     let res = 0;
+    let extra = 0;
 
     if (mode === OPMODE.FM) {
       const rxTone = encodeToneValue(ch.rxTone, `channel ${i + 1} RX tone`);
@@ -612,6 +638,48 @@ export function compileChannelList(model) {
           keyBytes: parseHexKey5(ch.dmrKey, `channel ${i + 1} (${name})`),
         });
       }
+      const dmrTg = Number(ch.dmrTg ?? 0);
+      if (!Number.isInteger(dmrTg) || dmrTg < 0 || dmrTg > 0xFFFFFF) {
+        throw new Error(`channel ${i + 1} (${name}): DMR TG ${ch.dmrTg}: 0 to 16777215`);
+      }
+      let ccEnc = 0;
+      if (ch.dmrCc !== null && ch.dmrCc !== undefined && ch.dmrCc !== "" && Number(ch.dmrCc) !== -1) {
+        const cc = Number(ch.dmrCc);
+        if (!Number.isInteger(cc) || cc < 0 || cc > 15) {
+          throw new Error(`channel ${i + 1} (${name}): DMR CC ${ch.dmrCc}: 0 to 15`);
+        }
+        ccEnc = cc + 1;
+      }
+      const tsEnc = Number(ch.dmrTs ?? 0);
+      if (!Number.isInteger(tsEnc) || tsEnc < 0 || tsEnc > 2) {
+        throw new Error(`channel ${i + 1} (${name}): DMR TS ${ch.dmrTs}: 0, 1, or 2`);
+      }
+      rxt = dmrTg & 0xFF;
+      txt = (dmrTg >>> 8) & 0xFF;
+      tflags = (dmrTg >>> 16) & 0xFF;
+      res = (ccEnc & 0x1F) | ((tsEnc & 0x03) << 5) | (ch.dmrPrivate ? 0x80 : 0);
+    } else if (mode === OPMODE.NXDN) {
+      let ranEnc = 0;
+      if (ch.nxdnRan !== null && ch.nxdnRan !== undefined && ch.nxdnRan !== "" && Number(ch.nxdnRan) !== -1) {
+        const ran = Number(ch.nxdnRan);
+        if (!Number.isInteger(ran) || ran < 0 || ran > 63) {
+          throw new Error(`channel ${i + 1} (${name}): NXDN RAN ${ch.nxdnRan}: 0 to 63`);
+        }
+        ranEnc = ran + 1;
+      }
+      const nxdnTg = Number(ch.nxdnTg ?? 0);
+      if (!Number.isInteger(nxdnTg) || nxdnTg < 0 || nxdnTg > 0xFFFF) {
+        throw new Error(`channel ${i + 1} (${name}): NXDN TG ${ch.nxdnTg}: 0 to 65535`);
+      }
+      const nxdnLcn = Number(ch.nxdnLcn ?? 0);
+      if (!Number.isInteger(nxdnLcn) || nxdnLcn < 0 || nxdnLcn > 0xFFFF) {
+        throw new Error(`channel ${i + 1} (${name}): NXDN LCN ${ch.nxdnLcn}: 0 to 65535`);
+      }
+      rxt = ranEnc;
+      txt = nxdnTg & 0xFF;
+      tflags = (nxdnTg >>> 8) & 0xFF;
+      res = nxdnLcn & 0xFF;
+      extra = (nxdnLcn >>> 8) & 0xFF;
     } else if (mode === OPMODE.P25) {
       if (ch.p25Site) {
         let siteIdx = ch.siteIndex;
@@ -644,7 +712,12 @@ export function compileChannelList(model) {
       if (!Number.isInteger(dgId) || dgId < 0 || dgId > 99) {
         throw new Error(`channel ${i + 1} (${name}): YSF DG-ID ${ch.dgId}: 0 to 99`);
       }
+      const txDgId = Number(ch.txDgId ?? 0);
+      if (!Number.isInteger(txDgId) || txDgId < 0 || txDgId > 100) {
+        throw new Error(`channel ${i + 1} (${name}): YSF TX DG-ID ${ch.txDgId}: 0 (settings) or 1..100`);
+      }
       rxt = dgId;
+      txt = txDgId;
     }
 
     const nameOff = strtab.ref(name, `channel ${i + 1}`);
@@ -658,7 +731,7 @@ export function compileChannelList(model) {
     body.u8(txt);
     body.u8(tflags);
     body.u8(res);
-    body.u8(0); // padding byte (<IIIBBBBBBBx)
+    body.u8(extra);
   }
 
   for (let i = 0; i < tetraFilters.length; i++) {
@@ -827,6 +900,7 @@ export function parseChannelListBin(input) {
     const txt = data[at + 16];
     const tflags = data[at + 17];
     const res = data[at + 18];
+    const extra = data[at + 19];
     at += 20;
 
     const ch = {
@@ -839,15 +913,34 @@ export function parseChannelListBin(input) {
       rxTone: "",
       txTone: "",
       dmrKey: "",
+      dmrTg: 0,
+      dmrCc: null,
+      dmrTs: 0,
+      dmrPrivate: false,
+      nxdnRan: null,
+      nxdnTg: 0,
+      nxdnLcn: 0,
       nac: null,
       p25Site: false,
       siteIndex: null,
       dgId: 0,
+      txDgId: 0,
     };
 
     if (mode === OPMODE.FM) {
       ch.rxTone = decodeToneValue(rxt, Boolean(tflags & RX_DCS), Boolean(tflags & RX_DCS_INV));
       ch.txTone = decodeToneValue(txt, Boolean(tflags & TX_DCS), Boolean(tflags & TX_DCS_INV));
+    } else if (mode === OPMODE.DMR) {
+      ch.dmrTg = (rxt | (txt << 8) | (tflags << 16)) >>> 0;
+      const ccEnc = res & 0x1F;
+      ch.dmrCc = ccEnc >= 1 && ccEnc <= 16 ? ccEnc - 1 : null;
+      const tsEnc = (res >>> 5) & 0x03;
+      ch.dmrTs = tsEnc >= 1 && tsEnc <= 2 ? tsEnc : 0;
+      ch.dmrPrivate = Boolean(res & 0x80);
+    } else if (mode === OPMODE.NXDN) {
+      ch.nxdnRan = rxt >= 1 && rxt <= 64 ? rxt - 1 : null;
+      ch.nxdnTg = (txt | (tflags << 8)) & 0xFFFF;
+      ch.nxdnLcn = (res | (extra << 8)) & 0xFFFF;
     } else if (mode === OPMODE.P25) {
       if (tflags & P25_CH_SITE) {
         ch.p25Site = true;
@@ -857,7 +950,8 @@ export function parseChannelListBin(input) {
         ch.nac = rxNac ? rxNac - 1 : null;
       }
     } else if (mode === OPMODE.YSF) {
-      ch.dgId = rxt;
+      ch.dgId = rxt <= 99 ? rxt : 0;
+      ch.txDgId = txt <= 100 ? txt : 0;
     }
 
     channels.push(ch);
@@ -949,7 +1043,13 @@ export function parseChannelListBin(input) {
       if (ident & NXDN_NAME_FLAG) {
         nxdnContacts.push({ id: ident & 0xFFFF, name });
       } else {
-        dmrContacts.push({ id: ident & SSI_MASK, name });
+        dmrContacts.push({
+          id: ident & SSI_MASK,
+          name,
+          private: Boolean(ident & DMR_PRIVATE),
+          block: Boolean(ident & DMR_BLOCK),
+          priority: (ident >>> DMR_PRIO_SHIFT) & 0x0F,
+        });
       }
     }
     for (let i = 0; i < nKeys; i++) {
@@ -1247,6 +1347,8 @@ const CONST_NAMES = new Map([
   ["P25_ALLOW", BigInt(P25_ALLOW)],
   ["P25_BLOCK", BigInt(P25_BLOCK)],
   ["P25_SAVE", BigInt(P25_SAVE)],
+  ["DMR_PRIVATE", BigInt(DMR_PRIVATE)],
+  ["DMR_BLOCK", BigInt(DMR_BLOCK)],
 ]);
 
 function parseBigIntLiteral(tok) {
@@ -1273,6 +1375,16 @@ function evalNumberExpr(arg, line, filters = null) {
   });
   if (/\b(?:TF|P25)_PRIORITY\b/.test(expr)) {
     throw new Error(`line ${line}: priority needs a number, 1 to ${MAX_PRIORITY}`);
+  }
+  expr = expr.replace(/\bDMR_PRIO\s*\(\s*(\w+)\s*\)/g, (_, raw) => {
+    const val = parseBigIntLiteral(raw);
+    if (val === null || val < 0n || val > BigInt(MAX_PRIORITY)) {
+      throw new Error(`line ${line}: DMR_PRIO(${raw}): priority 0 to ${MAX_PRIORITY}`);
+    }
+    return String((val & 0xFn) << BigInt(DMR_PRIO_SHIFT));
+  });
+  if (/\bDMR_PRIO\b/.test(expr)) {
+    throw new Error(`line ${line}: DMR_PRIO needs a number, 0 to ${MAX_PRIORITY}`);
   }
   expr = expr.replace(/\bTF\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_, fid) => {
     if (!filters || !filters.has(fid)) {
@@ -1364,6 +1476,14 @@ function evalNumberExpr(arg, line, filters = null) {
   function parsePrimary() {
     const tok = peek();
     if (!tok) throw new Error(`line ${line}: cannot read ${arg}`);
+    if (tok.t === "-") {
+      next();
+      return -parsePrimary();
+    }
+    if (tok.t === "+") {
+      next();
+      return parsePrimary();
+    }
     if (tok.t === "num") {
       next();
       return tok.v;
@@ -1421,6 +1541,46 @@ function parseSsiArg(arg, line) {
   return v;
 }
 
+function parseTxFreqArg(arg, rxHz, line) {
+  let s = String(arg ?? "").trim();
+  const wm = TX_WRAP_RE.exec(s);
+  if (wm) s = wm[1].trim();
+  const val = evalNum(s, line);
+  const tx = (s.startsWith("+") || s.startsWith("-")) ? (rxHz + val) : val;
+  if (!Number.isInteger(tx) || tx < 1 || tx >= 0x100000000) {
+    throw new Error(`line ${line}: bad TX frequency ${arg}`);
+  }
+  return tx;
+}
+
+function makeDefaultChannel(overrides) {
+  return {
+    name: "",
+    mode: OPMODE.FM,
+    rxHz: 146520000,
+    txHz: 146520000,
+    bw: 12500,
+    rxOnly: true,
+    rxTone: "",
+    txTone: "",
+    dmrKey: "",
+    dmrKeyId: DMR_KEY_ID,
+    dmrTg: 0,
+    dmrCc: null,
+    dmrTs: 0,
+    dmrPrivate: false,
+    nxdnRan: null,
+    nxdnTg: 0,
+    nxdnLcn: 0,
+    nac: null,
+    p25Site: false,
+    siteIndex: null,
+    dgId: 0,
+    txDgId: 0,
+    ...overrides,
+  };
+}
+
 /**
  * Parse a C channel list header (.h) into the structured model.
  * @param {string} text
@@ -1472,41 +1632,57 @@ export function parseChannelListHeader(text) {
     if (name === "P25_CHANNEL") {
       let rxOnly = true;
       const pargs = args.slice();
-      if ((pargs.length === 3 || pargs.length === 4)
+      if (pargs.length >= 3
           && (pargs[pargs.length - 1].trim() === "TX"
               || pargs[pargs.length - 1].trim() === "RX_ONLY")) {
         rxOnly = pargs.pop().trim() !== "TX";
       }
-      if (pargs.length !== 2 && pargs.length !== 3) {
-        throw new Error(`line ${line}: P25_CHANNEL takes 2 or 3 arguments (plus optional TX/RX_ONLY)`);
+      if (pargs.length < 2 || pargs.length > 4) {
+        throw new Error(`line ${line}: P25_CHANNEL takes 2 to 4 arguments (plus optional TX/RX_ONLY)`);
       }
       const chName = parseCStringArg(pargs[0], line);
       const freq = evalNum(pargs[1], line);
       if (freq < 1 || freq >= 0x100000000) {
         throw new Error(`line ${line}: bad frequency ${pargs[1]}`);
       }
+      let txHz = freq;
+      let hasTx = false;
       let nac = null;
-      if (pargs.length === 3) {
-        nac = evalNum(pargs[2], line);
-        if (nac < 0 || nac > 0xFFF) {
-          throw new Error(`line ${line}: P25 NAC ${pargs[2]}: 0 to 0xFFF`);
+      let hasNac = false;
+      for (let k = 2; k < pargs.length; k++) {
+        const sArg = pargs[k].trim();
+        if (TX_WRAP_RE.test(sArg) || sArg.startsWith("+") || sArg.startsWith("-")) {
+          if (hasTx) throw new Error(`line ${line}: P25_CHANNEL TX specified twice`);
+          txHz = parseTxFreqArg(sArg, freq, line);
+          hasTx = true;
+        } else {
+          const val = evalNum(sArg, line);
+          if (val > 0xFFF) {
+            if (hasTx) throw new Error(`line ${line}: P25_CHANNEL TX specified twice`);
+            if (val < 1 || val >= 0x100000000) {
+              throw new Error(`line ${line}: bad TX frequency ${sArg}`);
+            }
+            txHz = val;
+            hasTx = true;
+          } else {
+            if (hasNac) throw new Error(`line ${line}: P25_CHANNEL NAC specified twice`);
+            if (val < 0 || val > 0xFFF) {
+              throw new Error(`line ${line}: P25 NAC ${sArg}: 0 to 0xFFF`);
+            }
+            nac = val;
+            hasNac = true;
+          }
         }
       }
-      channels.push({
+      channels.push(makeDefaultChannel({
         name: chName,
         mode: OPMODE.P25,
         rxHz: freq,
-        txHz: freq,
+        txHz,
         bw: 12500,
         rxOnly,
-        rxTone: "",
-        txTone: "",
-        dmrKey: "",
         nac,
-        p25Site: false,
-        siteIndex: null,
-        dgId: 0,
-      });
+      }));
       continue;
     }
 
@@ -1528,44 +1704,57 @@ export function parseChannelListHeader(text) {
       }
       const siteIdx = p25Sites.length;
       p25Sites.push({ name: sname, ccs });
-      channels.push({
+      channels.push(makeDefaultChannel({
         name: sname,
         mode: OPMODE.P25,
         rxHz: ccs[0],
         txHz: ccs[0],
         bw: 12500,
         rxOnly: true,
-        rxTone: "",
-        txTone: "",
-        dmrKey: "",
-        nac: null,
         p25Site: true,
         siteIndex: siteIdx,
         siteCcs: [...ccs],
-        dgId: 0,
-      });
+      }));
       continue;
     }
 
     if (name === "P25_TG") {
-      if (args.length !== 2 && args.length !== 3) {
-        throw new Error(`line ${line}: P25_TG takes 2 or 3 arguments`);
+      if (args.length < 2 || args.length > 4) {
+        throw new Error(`line ${line}: P25_TG takes 2 to 4 arguments`);
       }
       const tgid = evalNum(args[0], line);
       if (tgid < 1 || tgid > 0xFFFF) {
         throw new Error(`line ${line}: P25 TG ${args[0]}: 1 to 65535`);
       }
-      if (seenP25Tg.has(tgid)) {
-        throw new Error(`line ${line}: P25 TG ${tgid} twice`);
-      }
-      seenP25Tg.add(tgid);
       const alias = parseCStringArg(args[1], line);
-      const v = args.length === 3 ? evalNumberExpr(args[2], line) : 0n;
-      const tgFlags = Number(v & 0xFFn);
-      const priority = Number((v >> 32n) & 0xFFn);
-      if (tgFlags & ~(P25_ALLOW | P25_BLOCK | P25_SAVE)) {
-        throw new Error(`line ${line}: unknown P25_TG flags ${args[2]}`);
+      let sysId = 0;
+      const flagArgs = [];
+      for (let k = 2; k < args.length; k++) {
+        const sm = SYS_WRAP_RE.exec(args[k]);
+        if (sm) {
+          sysId = evalNum(sm[1], line);
+          if (sysId < 0 || sysId > 0xFFFF) {
+            throw new Error(`line ${line}: P25 SYS ${args[k]}: 0 to 0xFFFF`);
+          }
+        } else {
+          flagArgs.push(args[k]);
+        }
       }
+      if (flagArgs.length > 1) {
+        throw new Error(`line ${line}: P25_TG unexpected extra argument ${flagArgs[1]}`);
+      }
+      const tgKey = `${tgid}:${sysId}`;
+      if (seenP25Tg.has(tgKey)) {
+        throw new Error(`line ${line}: P25 TG ${tgid}${sysId ? ` (SYS 0x${sysId.toString(16).toUpperCase()})` : ""} twice`);
+      }
+      seenP25Tg.add(tgKey);
+      const v = flagArgs.length === 1 ? evalNumberExpr(flagArgs[0], line) : 0n;
+      const low32 = Number(v & 0xFFFFFFFFn);
+      if (low32 & ~(P25_ALLOW | P25_BLOCK | P25_SAVE)) {
+        throw new Error(`line ${line}: unknown P25_TG flags ${flagArgs[0]}`);
+      }
+      const tgFlags = low32 & 0xFF;
+      const priority = Number((v >> 32n) & 0xFFn);
       p25Tgs.push({
         tgid,
         alias,
@@ -1574,7 +1763,7 @@ export function parseChannelListHeader(text) {
         save: Boolean(tgFlags & P25_SAVE),
         priority,
         nac: 0,
-        sysId: 0,
+        sysId,
       });
       continue;
     }
@@ -1598,75 +1787,271 @@ export function parseChannelListHeader(text) {
     if (name === "YSF_CHANNEL") {
       let rxOnly = true;
       const yargs = args.slice();
-      if ((yargs.length === 3 || yargs.length === 4)
+      if (yargs.length >= 3
           && (yargs[yargs.length - 1].trim() === "TX"
               || yargs[yargs.length - 1].trim() === "RX_ONLY")) {
         rxOnly = yargs.pop().trim() !== "TX";
       }
-      if (yargs.length !== 2 && yargs.length !== 3) {
-        throw new Error(`line ${line}: YSF_CHANNEL takes 2 or 3 arguments (plus optional TX/RX_ONLY)`);
+      if (yargs.length < 2 || yargs.length > 5) {
+        throw new Error(`line ${line}: YSF_CHANNEL takes 2 to 5 arguments (plus optional TX/RX_ONLY)`);
       }
       const chName = parseCStringArg(yargs[0], line);
       const freq = evalNum(yargs[1], line);
       if (freq < 1 || freq >= 0x100000000) {
         throw new Error(`line ${line}: bad frequency ${yargs[1]}`);
       }
-      let dgId = 0;
-      if (yargs.length === 3) {
-        dgId = evalNum(yargs[2], line);
-        if (dgId < 0 || dgId > 99) {
-          throw new Error(`line ${line}: YSF DG-ID ${yargs[2]}: 0 to 99`);
+      let txHz = freq;
+      let restArgs = yargs.slice(2);
+      if (restArgs.length > 0) {
+        const s0 = restArgs[0].trim();
+        if (TX_WRAP_RE.test(s0) || s0.startsWith("+") || s0.startsWith("-")) {
+          txHz = parseTxFreqArg(s0, freq, line);
+          restArgs = restArgs.slice(1);
+        } else {
+          const v0 = evalNum(s0, line);
+          if (v0 >= 100000000) {
+            if (v0 < 1 || v0 >= 0x100000000) {
+              throw new Error(`line ${line}: bad TX frequency ${s0}`);
+            }
+            txHz = v0;
+            restArgs = restArgs.slice(1);
+          }
         }
       }
-      channels.push({
+      if (restArgs.length > 2) {
+        throw new Error(`line ${line}: YSF_CHANNEL has too many arguments`);
+      }
+      let dgId = 0;
+      let txDgId = 0;
+      if (restArgs.length >= 1) {
+        dgId = evalNum(restArgs[0], line);
+        if (dgId < 0 || dgId > 99) {
+          throw new Error(`line ${line}: YSF DG-ID ${restArgs[0]}: 0 to 99`);
+        }
+      }
+      if (restArgs.length >= 2) {
+        txDgId = evalNum(restArgs[1], line);
+        if (txDgId < 0 || txDgId > 100) {
+          throw new Error(`line ${line}: YSF TX DG-ID ${restArgs[1]}: 0 (settings) or 1..100`);
+        }
+      }
+      channels.push(makeDefaultChannel({
         name: chName,
         mode: OPMODE.YSF,
         rxHz: freq,
-        txHz: freq,
+        txHz,
         bw: 12500,
         rxOnly,
-        rxTone: "",
-        txTone: "",
-        dmrKey: "",
-        nac: null,
-        p25Site: false,
-        siteIndex: null,
         dgId,
-      });
+        txDgId,
+      }));
       continue;
     }
 
     if (name === "DSTAR_CHANNEL") {
-      if (args.length !== 2 && args.length !== 3) {
-        throw new Error(`line ${line}: DSTAR_CHANNEL takes 2 or 3 arguments`);
-      }
-      const chName = parseCStringArg(args[0], line);
-      const freq = evalNum(args[1], line);
-      if (freq < 1 || freq >= 0x100000000) {
-        throw new Error(`line ${line}: bad frequency ${args[1]}`);
-      }
       let rxOnly = false;
-      if (args.length === 3) {
-        const tw = args[2].trim();
-        if (tw !== "TX" && tw !== "RX_ONLY") {
-          throw new Error(`line ${line}: ${JSON.stringify(tw)}: TX or RX_ONLY`);
-        }
-        rxOnly = tw === "RX_ONLY";
+      const dargs = args.slice();
+      if (dargs.length >= 3
+          && (dargs[dargs.length - 1].trim() === "TX"
+              || dargs[dargs.length - 1].trim() === "RX_ONLY")) {
+        rxOnly = dargs.pop().trim() === "RX_ONLY";
       }
-      channels.push({
+      if (dargs.length !== 2 && dargs.length !== 3) {
+        throw new Error(`line ${line}: DSTAR_CHANNEL takes 2 or 3 arguments (plus optional TX/RX_ONLY)`);
+      }
+      const chName = parseCStringArg(dargs[0], line);
+      const freq = evalNum(dargs[1], line);
+      if (freq < 1 || freq >= 0x100000000) {
+        throw new Error(`line ${line}: bad frequency ${dargs[1]}`);
+      }
+      let txHz = freq;
+      if (dargs.length === 3) {
+        txHz = parseTxFreqArg(dargs[2], freq, line);
+      }
+      channels.push(makeDefaultChannel({
         name: chName,
         mode: OPMODE.DSTAR,
         rxHz: freq,
-        txHz: freq,
+        txHz,
         bw: 12500,
         rxOnly,
-        rxTone: "",
-        txTone: "",
-        dmrKey: "",
-        nac: null,
-        p25Site: false,
-        siteIndex: null,
-        dgId: 0,
+      }));
+      continue;
+    }
+
+    if (name === "DMR_CHANNEL") {
+      const dargs = args.slice();
+      let txWord = null;
+      let dmrPrivate = false;
+      while (dargs.length > 3) {
+        const tok = dargs[dargs.length - 1].trim();
+        if (tok === "TX" || tok === "RX_ONLY") {
+          txWord = dargs.pop().trim();
+        } else if (tok === "PRIVATE" || tok === "DMR_PRIVATE") {
+          dargs.pop();
+          dmrPrivate = true;
+        } else {
+          break;
+        }
+      }
+      if (dargs.length < 3 || dargs.length > 6) {
+        throw new Error(`line ${line}: DMR_CHANNEL takes 3 to 6 arguments (plus optional PRIVATE, TX/RX_ONLY)`);
+      }
+      const chName = parseCStringArg(dargs[0], line);
+      const freq = evalNum(dargs[1], line);
+      if (freq < 1 || freq >= 0x100000000) {
+        throw new Error(`line ${line}: bad frequency ${dargs[1]}`);
+      }
+      const key = parseCStringArg(dargs[2], line);
+      let normKey = "";
+      if (key) {
+        const kb = parseHexKey5(key, `line ${line}`);
+        normKey = Array.from(kb, (b) => b.toString(16).toUpperCase().padStart(2, "0")).join("");
+      }
+      let dmrTg = 0;
+      let dmrCc = null;
+      let dmrTs = 0;
+      if (dargs.length >= 4) {
+        dmrTg = evalNum(dargs[3], line);
+        if (dmrTg < 0 || dmrTg > 0xFFFFFF) {
+          throw new Error(`line ${line}: DMR TG ${dargs[3]}: 0 to 16777215`);
+        }
+      }
+      if (dargs.length >= 5) {
+        const cc = evalNum(dargs[4], line);
+        if (cc === -1) {
+          dmrCc = null;
+        } else if (cc >= 0 && cc <= 15) {
+          dmrCc = cc;
+        } else {
+          throw new Error(`line ${line}: DMR CC ${dargs[4]}: 0 to 15 (or -1 for settings)`);
+        }
+      }
+      if (dargs.length >= 6) {
+        dmrTs = evalNum(dargs[5], line);
+        if (dmrTs < 0 || dmrTs > 2) {
+          throw new Error(`line ${line}: DMR TS ${dargs[5]}: 0 (settings), 1, or 2`);
+        }
+      }
+      channels.push(makeDefaultChannel({
+        name: chName,
+        mode: OPMODE.DMR,
+        rxHz: freq,
+        txHz: freq,
+        bw: 12500,
+        rxOnly: txWord === "RX_ONLY",
+        dmrKey: normKey,
+        dmrKeyId: DMR_KEY_ID,
+        dmrTg,
+        dmrCc,
+        dmrTs,
+        dmrPrivate,
+      }));
+      continue;
+    }
+
+    if (name === "NXDN_CHANNEL") {
+      if (args.length < 2) {
+        throw new Error(`line ${line}: NXDN_CHANNEL needs at least 2 arguments`);
+      }
+      let rxOnly = true;
+      let nxdnLcn = 0;
+      const posArgs = [args[0], args[1]];
+      for (let k = 2; k < args.length; k++) {
+        const sa = args[k].trim();
+        const lm = LCN_WRAP_RE.exec(sa);
+        if (sa === "TX" || sa === "RX_ONLY") {
+          rxOnly = sa !== "TX";
+        } else if (lm) {
+          nxdnLcn = evalNum(lm[1], line);
+          if (nxdnLcn < 0 || nxdnLcn > 0xFFFF) {
+            throw new Error(`line ${line}: NXDN LCN ${args[k]}: 0 to 65535`);
+          }
+        } else {
+          posArgs.push(args[k]);
+        }
+      }
+      const chName = parseCStringArg(posArgs[0], line);
+      const freq = evalNum(posArgs[1], line);
+      if (freq < 1 || freq >= 0x100000000) {
+        throw new Error(`line ${line}: bad frequency ${posArgs[1]}`);
+      }
+      let txHz = freq;
+      let restArgs = posArgs.slice(2);
+      if (restArgs.length > 0) {
+        const s0 = restArgs[0].trim();
+        if (TX_WRAP_RE.test(s0) || s0.startsWith("+") || s0.startsWith("-")) {
+          txHz = parseTxFreqArg(s0, freq, line);
+          restArgs = restArgs.slice(1);
+        } else {
+          const v0 = evalNum(s0, line);
+          if (v0 >= 100000000) {
+            if (v0 < 1 || v0 >= 0x100000000) {
+              throw new Error(`line ${line}: bad TX frequency ${s0}`);
+            }
+            txHz = v0;
+            restArgs = restArgs.slice(1);
+          }
+        }
+      }
+      if (restArgs.length > 2) {
+        throw new Error(`line ${line}: NXDN_CHANNEL has too many arguments`);
+      }
+      let nxdnRan = null;
+      let nxdnTg = 0;
+      if (restArgs.length >= 1) {
+        const ran = evalNum(restArgs[0], line);
+        if (ran === -1) {
+          nxdnRan = null;
+        } else if (ran >= 0 && ran <= 63) {
+          nxdnRan = ran;
+        } else {
+          throw new Error(`line ${line}: NXDN RAN ${restArgs[0]}: 0 to 63 (or -1 for settings)`);
+        }
+      }
+      if (restArgs.length >= 2) {
+        nxdnTg = evalNum(restArgs[1], line);
+        if (nxdnTg < 0 || nxdnTg > 0xFFFF) {
+          throw new Error(`line ${line}: NXDN TG ${restArgs[1]}: 0 to 65535`);
+        }
+      }
+      channels.push(makeDefaultChannel({
+        name: chName,
+        mode: OPMODE.NXDN,
+        rxHz: freq,
+        txHz,
+        bw: 12500,
+        rxOnly,
+        nxdnRan,
+        nxdnTg,
+        nxdnLcn,
+      }));
+      continue;
+    }
+
+    if (name === "DMR_ID") {
+      if (args.length !== 2 && args.length !== 3) {
+        throw new Error(`line ${line}: DMR_ID takes 2 or 3 arguments`);
+      }
+      const ident = evalNum(args[0], line);
+      if (ident < 1 || ident >= 0x1000000) {
+        throw new Error(`line ${line}: DMR ID ${args[0]}: 1 to 16777215`);
+      }
+      if (seenDmr.has(ident)) {
+        throw new Error(`line ${line}: DMR ID ${ident} twice`);
+      }
+      seenDmr.add(ident);
+      const dflagsBig = args.length === 3 ? evalNumberExpr(args[2], line) : 0n;
+      const dflags = Number(dflagsBig & 0xFFFFFFFFn) >>> 0;
+      if ((dflags & ~DMR_FLAGS_MASK) !== 0 || dflagsBig < 0n || dflagsBig > 0xFFFFFFFFn) {
+        throw new Error(`line ${line}: unknown DMR_ID flags ${args[2]}`);
+      }
+      dmrContacts.push({
+        id: ident,
+        name: parseCStringArg(args[1], line),
+        private: Boolean(dflags & DMR_PRIVATE),
+        block: Boolean(dflags & DMR_BLOCK),
+        priority: (dflags >>> DMR_PRIO_SHIFT) & 0x0F,
       });
       continue;
     }
@@ -1677,20 +2062,9 @@ export function parseChannelListHeader(text) {
       TETRA_ID: 3,
       TETRA_LA: 2,
       TETRA_ID_RANGE: 5,
-      DMR_ID: 2,
-      DMR_CHANNEL: 3,
-      NXDN_CHANNEL: 2,
       NXDN_ID: 2,
     };
     const want = wantMap[name];
-    let txWord = null;
-    if ((name === "DMR_CHANNEL" || name === "NXDN_CHANNEL") && args.length === want + 1) {
-      txWord = args[args.length - 1].trim();
-      if (txWord !== "TX" && txWord !== "RX_ONLY") {
-        throw new Error(`line ${line}: ${JSON.stringify(txWord)}: TX or RX_ONLY`);
-      }
-      args = args.slice(0, -1);
-    }
     if (args.length !== want) {
       throw new Error(`line ${line}: ${name} takes ${want} arguments`);
     }
@@ -1705,21 +2079,14 @@ export function parseChannelListHeader(text) {
       if (freq < 1 || freq >= 0x100000000) {
         throw new Error(`line ${line}: bad frequency ${args[1]}`);
       }
-      channels.push({
+      channels.push(makeDefaultChannel({
         name: chName,
         mode,
         rxHz: freq,
         txHz: freq,
         bw: 25000,
         rxOnly: true,
-        rxTone: "",
-        txTone: "",
-        dmrKey: "",
-        nac: null,
-        p25Site: false,
-        siteIndex: null,
-        dgId: 0,
-      });
+      }));
     } else if (name === "FM_CHANNEL") {
       const chName = parseCStringArg(args[0], line);
       const rx = evalNum(args[1], line);
@@ -1736,7 +2103,7 @@ export function parseChannelListHeader(text) {
       }
       const rxTone = parseToneArg(args[4], line);
       const txTone = parseToneArg(args[5], line);
-      channels.push({
+      channels.push(makeDefaultChannel({
         name: chName,
         mode: OPMODE.FM,
         rxHz: rx,
@@ -1745,12 +2112,7 @@ export function parseChannelListHeader(text) {
         rxOnly: tx === 0,
         rxTone,
         txTone,
-        dmrKey: "",
-        nac: null,
-        p25Site: false,
-        siteIndex: null,
-        dgId: 0,
-      });
+      }));
     } else if (name === "TETRA_ID") {
       const ssiVal = parseSsiArg(args[0], line);
       const idName = parseCStringArg(args[1], line);
@@ -1781,65 +2143,6 @@ export function parseChannelListHeader(text) {
         mask: Number(v & 0xFFFFFFFFn),
         priority: Number((v >> 32n) & 0xFFn),
       });
-    } else if (name === "DMR_CHANNEL") {
-      const chName = parseCStringArg(args[0], line);
-      const freq = evalNum(args[1], line);
-      if (freq < 1 || freq >= 0x100000000) {
-        throw new Error(`line ${line}: bad frequency ${args[1]}`);
-      }
-      const key = parseCStringArg(args[2], line);
-      let normKey = "";
-      if (key) {
-        const kb = parseHexKey5(key, `line ${line}`);
-        normKey = Array.from(kb, (b) => b.toString(16).toUpperCase().padStart(2, "0")).join("");
-      }
-      channels.push({
-        name: chName,
-        mode: OPMODE.DMR,
-        rxHz: freq,
-        txHz: freq,
-        bw: 12500,
-        rxOnly: txWord === "RX_ONLY",
-        rxTone: "",
-        txTone: "",
-        dmrKey: normKey,
-        dmrKeyId: DMR_KEY_ID,
-        nac: null,
-        p25Site: false,
-        siteIndex: null,
-        dgId: 0,
-      });
-    } else if (name === "NXDN_CHANNEL") {
-      const chName = parseCStringArg(args[0], line);
-      const freq = evalNum(args[1], line);
-      if (freq < 1 || freq >= 0x100000000) {
-        throw new Error(`line ${line}: bad frequency ${args[1]}`);
-      }
-      channels.push({
-        name: chName,
-        mode: OPMODE.NXDN,
-        rxHz: freq,
-        txHz: freq,
-        bw: 12500,
-        rxOnly: txWord !== "TX",
-        rxTone: "",
-        txTone: "",
-        dmrKey: "",
-        nac: null,
-        p25Site: false,
-        siteIndex: null,
-        dgId: 0,
-      });
-    } else if (name === "DMR_ID") {
-      const ident = evalNum(args[0], line);
-      if (ident < 1 || ident >= 0x1000000) {
-        throw new Error(`line ${line}: DMR ID ${args[0]}: 1 to 16777215`);
-      }
-      if (seenDmr.has(ident)) {
-        throw new Error(`line ${line}: DMR ID ${ident} twice`);
-      }
-      seenDmr.add(ident);
-      dmrContacts.push({ id: ident, name: parseCStringArg(args[1], line) });
     } else if (name === "NXDN_ID") {
       const ident = evalNum(args[0], line);
       if (ident < 1 || ident > 0xFFFF) {
@@ -1938,51 +2241,85 @@ export function exportChannelListHeader(model) {
         const txt = formatToneForHeader(ch.txTone);
         lines.push(`FM_CHANNEL(${name}, ${rx}, ${tx}, ${bw}, ${rxt}, ${txt})`);
       } else if (mode === OPMODE.DMR) {
-        if (bw === 25000 && ch.rxOnly && !ch.dmrKey) {
+        const hasDmrExt = Boolean(ch.dmrTg || (ch.dmrCc !== null && ch.dmrCc !== undefined) || ch.dmrTs || ch.dmrPrivate);
+        if (bw === 25000 && ch.rxOnly && !ch.dmrKey && !hasDmrExt) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_DMR)`);
         } else {
-          const key = escapeCString(ch.dmrKey ?? "");
-          const suffix = ch.rxOnly ? ", RX_ONLY" : "";
-          lines.push(`DMR_CHANNEL(${name}, ${rx}, ${key}${suffix})`);
+          const parts = [name, String(rx), escapeCString(ch.dmrKey ?? "")];
+          if (ch.dmrTs) {
+            parts.push(String(ch.dmrTg ?? 0));
+            parts.push(ch.dmrCc !== null && ch.dmrCc !== undefined ? String(ch.dmrCc) : "-1");
+            parts.push(String(ch.dmrTs));
+          } else if (ch.dmrCc !== null && ch.dmrCc !== undefined) {
+            parts.push(String(ch.dmrTg ?? 0));
+            parts.push(String(ch.dmrCc));
+          } else if (ch.dmrTg) {
+            parts.push(String(ch.dmrTg));
+          }
+          if (ch.dmrPrivate) parts.push("PRIVATE");
+          if (ch.rxOnly) parts.push("RX_ONLY");
+          lines.push(`DMR_CHANNEL(${parts.join(", ")})`);
         }
       } else if (mode === OPMODE.NXDN) {
-        if (bw === 25000 && ch.rxOnly) {
+        const tx = (ch.txHz >>> 0) || rx;
+        const hasNxdnExt = Boolean(tx !== rx || (ch.nxdnRan !== null && ch.nxdnRan !== undefined) || ch.nxdnTg || ch.nxdnLcn);
+        if (bw === 25000 && ch.rxOnly && !hasNxdnExt) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_NXDN)`);
         } else {
-          const suffix = ch.rxOnly ? "" : ", TX";
-          lines.push(`NXDN_CHANNEL(${name}, ${rx}${suffix})`);
+          const parts = [name, String(rx)];
+          if (tx !== rx) parts.push(String(tx));
+          if (ch.nxdnTg) {
+            parts.push(ch.nxdnRan !== null && ch.nxdnRan !== undefined ? String(ch.nxdnRan) : "-1");
+            parts.push(String(ch.nxdnTg));
+          } else if (ch.nxdnRan !== null && ch.nxdnRan !== undefined) {
+            parts.push(String(ch.nxdnRan));
+          }
+          if (ch.nxdnLcn) parts.push(`LCN(${ch.nxdnLcn})`);
+          if (!ch.rxOnly) parts.push("TX");
+          lines.push(`NXDN_CHANNEL(${parts.join(", ")})`);
         }
       } else if (mode === OPMODE.P25) {
+        const tx = (ch.txHz >>> 0) || rx;
         if (ch.p25Site) {
           const site = ch.siteIndex !== null && ch.siteIndex !== undefined ? p25Sites[ch.siteIndex] : null;
           const ccs = site?.ccs?.length ? site.ccs : (ch.siteCcs?.length ? ch.siteCcs : [rx]);
           lines.push(`P25_SITE(${name}, ${ccs.join(", ")})`);
-        } else if (bw === 25000 && (ch.nac === null || ch.nac === undefined) && ch.rxOnly !== false) {
+        } else if (bw === 25000 && (ch.nac === null || ch.nac === undefined) && ch.rxOnly !== false && tx === rx) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_P25)`);
-        } else if (ch.nac !== null && ch.nac !== undefined) {
-          const nacHex = `0x${Number(ch.nac).toString(16).toUpperCase().padStart(3, "0")}`;
-          const suffix = ch.rxOnly === false ? ", TX" : "";
-          lines.push(`P25_CHANNEL(${name}, ${rx}, ${nacHex}${suffix})`);
         } else {
-          const suffix = ch.rxOnly === false ? ", TX" : "";
-          lines.push(`P25_CHANNEL(${name}, ${rx}${suffix})`);
+          const parts = [name, String(rx)];
+          if (tx !== rx) parts.push(`TX(${tx})`);
+          if (ch.nac !== null && ch.nac !== undefined) {
+            parts.push(`0x${Number(ch.nac).toString(16).toUpperCase().padStart(3, "0")}`);
+          }
+          if (ch.rxOnly === false) parts.push("TX");
+          lines.push(`P25_CHANNEL(${parts.join(", ")})`);
         }
       } else if (mode === OPMODE.YSF) {
-        if (bw === 25000 && !ch.dgId && ch.rxOnly !== false) {
+        const tx = (ch.txHz >>> 0) || rx;
+        if (bw === 25000 && !ch.dgId && !ch.txDgId && ch.rxOnly !== false && tx === rx) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_YSF)`);
-        } else if (ch.dgId) {
-          const suffix = ch.rxOnly === false ? ", TX" : "";
-          lines.push(`YSF_CHANNEL(${name}, ${rx}, ${ch.dgId}${suffix})`);
         } else {
-          const suffix = ch.rxOnly === false ? ", TX" : "";
-          lines.push(`YSF_CHANNEL(${name}, ${rx}${suffix})`);
+          const parts = [name, String(rx)];
+          if (tx !== rx) parts.push(String(tx));
+          if (ch.txDgId) {
+            parts.push(String(ch.dgId ?? 0));
+            parts.push(String(ch.txDgId));
+          } else if (ch.dgId) {
+            parts.push(String(ch.dgId));
+          }
+          if (ch.rxOnly === false) parts.push("TX");
+          lines.push(`YSF_CHANNEL(${parts.join(", ")})`);
         }
       } else if (mode === OPMODE.DSTAR) {
-        if (bw === 25000 && ch.rxOnly) {
+        const tx = (ch.txHz >>> 0) || rx;
+        if (bw === 25000 && ch.rxOnly && tx === rx) {
           lines.push(`CPS_CHANNEL(${name}, ${rx}, OPMODE_DSTAR)`);
         } else {
-          const suffix = ch.rxOnly ? ", RX_ONLY" : "";
-          lines.push(`DSTAR_CHANNEL(${name}, ${rx}${suffix})`);
+          const parts = [name, String(rx)];
+          if (tx !== rx) parts.push(String(tx));
+          if (ch.rxOnly) parts.push("RX_ONLY");
+          lines.push(`DSTAR_CHANNEL(${parts.join(", ")})`);
         }
       } else {
         const modeName = OPMODE_NAME[mode] ?? "FM";
@@ -1996,7 +2333,15 @@ export function exportChannelListHeader(model) {
   if (dmrContacts.length > 0) {
     lines.push("/* DMR Contacts & Talkgroups */");
     for (const c of dmrContacts) {
-      lines.push(`DMR_ID(${c.id}, ${escapeCString(c.name)})`);
+      const fl = [];
+      if (c.private) fl.push("DMR_PRIVATE");
+      if (c.block) fl.push("DMR_BLOCK");
+      if (c.priority > 0) fl.push(`DMR_PRIO(${c.priority})`);
+      lines.push(
+        fl.length > 0
+          ? `DMR_ID(${c.id}, ${escapeCString(c.name)}, ${fl.join(" | ")})`
+          : `DMR_ID(${c.id}, ${escapeCString(c.name)})`,
+      );
     }
     lines.push("");
   }
@@ -2016,9 +2361,11 @@ export function exportChannelListHeader(model) {
     lines.push("/* P25 Talkgroups & Radio IDs */");
     for (const tg of p25Tgs) {
       const fl = formatP25TgFlags(tg);
+      const sysPart = tg.sysId ? `SYS(0x${Number(tg.sysId).toString(16).toUpperCase().padStart(3, "0")})` : "";
+      const extras = [fl, sysPart].filter(Boolean);
       lines.push(
-        fl
-          ? `P25_TG(${tg.tgid}, ${escapeCString(tg.alias)}, ${fl})`
+        extras.length > 0
+          ? `P25_TG(${tg.tgid}, ${escapeCString(tg.alias)}, ${extras.join(", ")})`
           : `P25_TG(${tg.tgid}, ${escapeCString(tg.alias)})`,
       );
     }
@@ -2175,8 +2522,8 @@ export const SAMPLE_CHANNEL_LIST = Object.freeze({
     {
       name: "TETRA Site 1",
       mode: OPMODE.TETRA,
-      rxHz: 390012500,
-      txHz: 390012500,
+      rxHz: 421012500,
+      txHz: 421012500,
       bw: 25000,
       rxOnly: true,
       rxTone: "",

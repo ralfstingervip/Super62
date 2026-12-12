@@ -1234,7 +1234,7 @@ export class PclinkClient {
   }
 
   /**
-   * Switch radio mode: F (FM), M (M17), T (TETRA), D (DMR), N (NXDN), P (P25), Y (YSF).
+   * Switch radio mode: F (FM), M (M17), T (TETRA), D (DMR), N (NXDN), P (P25), Y (YSF), S (D-STAR).
    * @param {string} modeChar
    */
   setMode(modeChar) {

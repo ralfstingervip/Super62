@@ -2049,6 +2049,178 @@ summary:focus-visible {
 }
 
 /* ==========================================================================
+   v2.1 Additions: Warnings, Row Actions, Latch, Recording & Settings Panel
+   ========================================================================== */
+.inline-warn {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid rgba(250, 180, 19, 0.45);
+  color: #fde68a;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.inline-warn ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.sub-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 6px 0;
+}
+
+.sort-select {
+  width: auto !important;
+  min-width: 118px;
+  padding: 6px 8px;
+  font-size: 0.82rem;
+}
+
+.col-actions {
+  width: 114px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.btn-row-act {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.btn-row-act:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--accent);
+}
+
+.btn-row-act:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.details-field .ch-input.num-sm {
+  width: 58px;
+  min-width: 54px;
+}
+
+.details-field .ch-input.num-md {
+  width: 82px;
+  min-width: 72px;
+}
+
+.screen-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kp-btn.latched {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: 0 0 12px rgba(250, 180, 19, 0.45);
+}
+
+.btn-rec-on {
+  background: var(--danger-soft);
+  color: #fda4af;
+  border-color: rgba(244, 63, 94, 0.65);
+}
+
+.btn-rec-on:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.25);
+  border-color: var(--danger);
+}
+
+.aprs-link {
+  color: #7dd3fc;
+  font-weight: 700;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+
+.aprs-link:hover {
+  color: var(--accent);
+  text-decoration-style: solid;
+}
+
+.settings-panel summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-group {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: #0e131c;
+  border: 1px solid var(--border);
+}
+
+.settings-group-title {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.setting-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.setting-row-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 7px;
+  padding-top: 6px;
+}
+
+.setting-row .ch-input,
+.setting-row .ch-select {
+  padding: 5px 7px;
+  font-size: 0.8rem;
+}
+
+/* ==========================================================================
    Responsive
    ========================================================================== */
 @media (max-width: 860px) {
@@ -2072,7 +2244,8 @@ summary:focus-visible {
 
   .burn-checklist,
   .callout-row,
-  .mini-grid {
+  .mini-grid,
+  .settings-grid {
     grid-template-columns: 1fr;
   }
 

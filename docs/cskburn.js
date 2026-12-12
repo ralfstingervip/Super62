@@ -26,17 +26,21 @@ export const CMD = Object.freeze({
 });
 
 export const FLASH_ADDR = Object.freeze({
-  FIRMWARE: 0x000000,
-  DSP:      0x100000,
-  CHANNELS: 0x2C0000,
-  FULL:     0x000000,
+  FIRMWARE:    0x000000,
+  DSP:         0x100000,
+  SETTINGS:    0x2B0000,
+  CHANNELS:    0x2C0000,
+  CALIBRATION: 0x3B0000,
+  FULL:        0x000000,
 });
 
 export const FLASH_LIMITS = Object.freeze({
-  FIRMWARE_MAX: 0x100000, // 1,048,576 bytes (1 MB)
-  DSP_MAX:      0x100000, // 1,048,576 bytes (1 MB, 0x100000..0x1FFFFF)
-  CHANNELS_MAX: 0x010000, // 65,536 bytes (64 KB)
-  FULL_SIZE:    0x400000, // 4,194,304 bytes (4 MB)
+  FIRMWARE_MAX:     0x100000, // 1,048,576 bytes (1 MB)
+  DSP_MAX:          0x100000, // 1,048,576 bytes (1 MB, 0x100000..0x1FFFFF)
+  SETTINGS_SIZE:    0x010000, // 65,536 bytes (64 KB, 0x2B0000..0x2BFFFF)
+  CHANNELS_MAX:     0x010000, // 65,536 bytes (64 KB, 0x2C0000..0x2CFFFF)
+  CALIBRATION_SIZE: 0x010000, // 65,536 bytes (64 KB, 0x3B0000..0x3BFFFF)
+  FULL_SIZE:        0x400000, // 4,194,304 bytes (4 MB)
 });
 
 const MEM_BLOCK_SIZE = 2048;

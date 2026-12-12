@@ -24,6 +24,8 @@
         <nav class="hero-links" aria-label="Project links">
           <a class="link-btn" href="https://github.com/ralfstingervip/Ultra62" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
           <a class="link-btn" href="https://github.com/ralfstingervip/Ultra62#readme" target="_blank" rel="noopener noreferrer">Full Guide</a>
+          <a class="link-btn" href="https://github.com/ralfstingervip/Ultra62/blob/main/scripts/c62/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+          <a class="link-btn" href="https://github.com/ralfstingervip/Ultra62#legal--responsible-use" target="_blank" rel="noopener noreferrer">Legal &amp; Use</a>
         </nav>
       </div>
 
@@ -147,6 +149,23 @@
             <strong>Tip:</strong> Repeat Burn Mode before each separate action (for example, once before backing up, and again before flashing).
           </div>
         </div>
+
+        <details class="sub-details" id="cable-drivers-details">
+          <summary>USB cable drivers &amp; port picker options</summary>
+          <div class="details-body">
+            <p class="helper-text">
+              Standard 2-pin Kenwood K1 programming cables use one of these USB-UART chips:
+              <a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener noreferrer">WCH CH340</a>,
+              <a href="https://www.silabs.com/developers/usb-to-uart-bridge-vcp-drivers" target="_blank" rel="noopener noreferrer">Silicon Labs CP210x</a>, or
+              <a href="https://ftdichip.com/drivers/vcp-drivers/" target="_blank" rel="noopener noreferrer">FTDI VCP</a>.
+              On Ubuntu/Debian Linux, if the port vanishes after plugging in, run <code>sudo apt remove brltty</code> and add your user to <code>dialout</code>.
+            </p>
+            <label class="inline-check">
+              <input type="checkbox" id="chk-show-all-ports" data-show-all-ports>
+              <span>Show all serial ports (disable USB cable VID filter if your adapter isn&rsquo;t listed)</span>
+            </label>
+          </div>
+        </details>
       </section>
 
       <!-- STEP 2: Backup & Restore -->
@@ -155,7 +174,7 @@
           <span class="step-num" aria-hidden="true">2</span>
           <div>
             <div class="title-row">
-              <h2>Back Up Stock Radio</h2>
+              <h2>Back Up Stock Radio &amp; Settings</h2>
               <span class="tag tag-recommended">Recommended First Time</span>
             </div>
             <p class="step-lead">Saves your radio's unique 4&nbsp;MB factory calibration and stock firmware so you can always restore it later.</p>
@@ -166,7 +185,13 @@
           <button type="button" id="btn-backup" class="btn btn-secondary" data-serial-action>
             Back Up Radio (4&nbsp;MB)
           </button>
-          <span class="action-hint">Takes ~6&ndash;7 minutes &bull; Auto-downloads &amp; verifies MD5</span>
+          <button type="button" id="btn-backup-cal" class="btn btn-secondary btn-sm" data-serial-action title="Fast ~10 second backup of factory RF/hardware calibration at 0x3B0000">
+            Quick Calibration Backup (64&nbsp;KB)
+          </button>
+          <button type="button" id="btn-backup-settings" class="btn btn-secondary btn-sm" data-serial-action title="Back up saved radio settings and on-radio M1-M200 memory channels at 0x2B0000">
+            Back Up Settings &amp; M1&ndash;M200 (64&nbsp;KB)
+          </button>
+          <span class="action-hint">Full 4&nbsp;MB takes ~6&ndash;7 min &bull; Quick 64&nbsp;KB backups take ~10 s &bull; Auto-verified MD5</span>
         </div>
 
         <!-- Backup / Restore Progress & Result Area -->
@@ -186,13 +211,12 @@
 
         <div id="backup-result" class="result-banner hidden" aria-live="polite"></div>
 
-        <!-- Collapsible Restore Stock Backup -->
+        <!-- Collapsible Restore Stock Backup or Settings -->
         <details class="sub-details" id="restore-details">
-          <summary>Need to restore a 4&nbsp;MB backup?</summary>
+          <summary>Need to restore a 4&nbsp;MB stock backup or 64&nbsp;KB settings backup?</summary>
           <div class="details-body">
             <p class="helper-text">
-              Select a full <code>4,194,304</code>-byte backup file (<code>c62-backup-*.bin</code>) to restore your radio to its saved state.
-              Remember to put the radio in Burn Mode first.
+              <strong>Full 4&nbsp;MB Restore:</strong> Select a <code>4,194,304</code>-byte backup file (<code>c62-backup-*.bin</code>). If its factory calibration (<code>0x3B0000</code>) differs from this radio, you will be prompted to preserve this unit's calibration.
             </p>
             <div class="file-row">
               <label class="file-picker-btn" for="restore-file-input">Choose 4&nbsp;MB Backup (.bin)</label>
@@ -204,6 +228,22 @@
                 Restore Stock Backup
               </button>
             </div>
+
+            <hr class="sub-divider">
+
+            <p class="helper-text">
+              <strong>Settings &amp; M1&ndash;M200 Restore (64&nbsp;KB):</strong> Select an exact <code>65,536</code>-byte settings backup (<code>c62-settings-*.bin</code>) to write to <code>0x2B0000</code> without touching firmware or calibration.
+            </p>
+            <div class="file-row">
+              <label class="file-picker-btn" for="restore-settings-input">Choose 64&nbsp;KB Settings (.bin)</label>
+              <input type="file" id="restore-settings-input" accept=".bin,application/octet-stream" class="sr-only">
+              <span id="restore-settings-meta" class="file-meta">No settings file selected</span>
+            </div>
+            <div class="action-bar compact">
+              <button type="button" id="btn-restore-settings" class="btn btn-secondary btn-sm" data-serial-action disabled>
+                Restore Settings (64&nbsp;KB)
+              </button>
+            </div>
           </div>
         </details>
       </section>
@@ -213,8 +253,15 @@
         <div class="step-header">
           <span class="step-num step-num-accent" aria-hidden="true">3</span>
           <div>
-            <h2>Flash Ultra 62 Firmware</h2>
-            <p class="step-lead">Choose your firmware edition below, then click <strong>Connect &amp; Flash Radio</strong>.</p>
+            <div class="title-row">
+              <h2>Flash Ultra 62 Firmware</h2>
+              <span id="manifest-version-badge" class="tag tag-accent">Ultra 62</span>
+            </div>
+            <p class="step-lead">
+              Choose your firmware edition below, then click <strong>Connect &amp; Flash Radio</strong>.
+              <span id="manifest-updated-meta" class="mono-muted"></span>
+              <a href="https://github.com/ralfstingervip/Ultra62/blob/main/scripts/c62/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Release Notes &amp; Changelog</a>
+            </p>
           </div>
         </div>
 
@@ -277,9 +324,18 @@
           <input type="checkbox" id="chk-include-dsp" checked>
           <span class="checkbox-copy">
             <strong>First time flashing? Include DSP Firmware (<code>dsp_firmware.bin</code>)</strong>
-            <span class="helper-text" id="dsp-helper-text">Uncheck if you already have Ultra 62 or Super62 installed to flash faster.</span>
+            <span class="helper-text" id="dsp-helper-text">Identical flash regions are automatically skipped via MD5 check &mdash; saving ~40&nbsp;s on updates!</span>
           </span>
         </label>
+
+        <div class="callout-row">
+          <div class="callout callout-info" role="note">
+            <strong>What an update keeps:</strong> Flashing firmware preserves your saved settings &amp; on-radio M1&ndash;M200 channels (<code>0x2B0000</code>), your custom channel list (<code>0x2C0000</code> unless replaced), and factory calibration (<code>0x3B0000</code>).
+          </div>
+          <div class="callout callout-info" role="note">
+            <strong>Full vs No-Voice:</strong> <strong>Full</strong> includes AMBE/IMBE digital voice &amp; TX for DMR/P25/YSF/D-STAR/NXDN. <strong>No-Voice</strong> omits AMBE/IMBE vocoders for patent-free regions while keeping FM, APRS, M17, TETRA OpenACELP, and digital metadata.
+          </div>
+        </div>
 
         <!-- Optional Channel List -->
         <details class="sub-details" id="channels-details">
@@ -375,16 +431,24 @@
         <!-- Top Toolbar -->
         <div class="editor-toolbar">
           <div class="editor-toolbar-left">
-            <button type="button" id="btn-ch-load-sample" class="btn btn-secondary btn-sm">Load Example List</button>
-            <label class="file-picker-btn btn-sm-pad" for="ch-import-input">Import .h / .bin</label>
-            <input type="file" id="ch-import-input" accept=".h,.txt,.bin,application/octet-stream" class="sr-only">
+            <button type="button" id="btn-ch-load-sample" class="btn btn-secondary btn-sm">Load Example (edit before TX)</button>
+            <button type="button" id="btn-ch-read-radio" class="btn btn-secondary btn-sm" data-serial-action title="Read the channel list currently flashed at 0x2C0000 (Burn Mode required)">Read from Radio</button>
+            <label class="file-picker-btn btn-sm-pad" for="ch-import-input" title="Import Ultra 62 .h, channels.bin, 4 MB backup.bin, CHIRP CSV, or RadioID/OpenGD77 CSV">Import .h / .bin / .csv</label>
+            <input type="file" id="ch-import-input" accept=".h,.txt,.bin,.csv,text/csv,application/octet-stream" class="sr-only">
             <button type="button" id="btn-ch-add" class="btn btn-primary btn-sm">+ Add Channel</button>
+            <select id="ch-sort-select" class="ch-select sort-select" aria-label="Sort channels">
+              <option value="">Sort by&hellip;</option>
+              <option value="name">Sort by Name</option>
+              <option value="freq">Sort by Freq</option>
+              <option value="mode">Sort by Mode</option>
+            </select>
             <button type="button" id="btn-ch-clear" class="btn btn-danger-outline btn-sm">Clear All</button>
           </div>
           <div id="ch-size-badge" class="size-badge" aria-live="polite">0 channels &middot; 0 B / 64 KB</div>
         </div>
 
         <div id="ch-validation-error" class="inline-error hidden" role="alert"></div>
+        <div id="ch-soft-warnings" class="inline-warn hidden" role="status"></div>
 
         <!-- Clean Responsive Channels Table -->
         <div class="table-wrap">
@@ -395,9 +459,9 @@
                 <th class="col-name">Name</th>
                 <th class="col-mode">Mode</th>
                 <th class="col-freq">RX Freq (MHz)</th>
-                <th class="col-tx">TX Freq / Extra</th>
+                <th class="col-tx">TX Freq / Mode</th>
                 <th class="col-details">Details</th>
-                <th class="col-del" aria-label="Delete"></th>
+                <th class="col-actions" aria-label="Row actions">Actions</th>
               </tr>
             </thead>
             <tbody id="ch-table-body">
@@ -405,7 +469,7 @@
             </tbody>
           </table>
           <div id="ch-empty-state" class="empty-state hidden">
-            No channels yet. Click <strong>+ Add Channel</strong>, <strong>Load Example List</strong>, or <strong>Import .h / .bin</strong>.
+            No channels yet. Click <strong>+ Add Channel</strong>, <strong>Read from Radio</strong>, <strong>Load Example (edit before TX)</strong>, or <strong>Import .h / .bin / .csv</strong>.
           </div>
         </div>
 
@@ -431,6 +495,7 @@
                     <tr>
                       <th>TGID (1&ndash;65535)</th>
                       <th>Alias</th>
+                      <th>SYS (hex)</th>
                       <th>Prio (0&ndash;15)</th>
                       <th>Flags</th>
                       <th class="col-del"></th>
@@ -460,6 +525,7 @@
                       <th>Type</th>
                       <th>ID</th>
                       <th>Name</th>
+                      <th>Flags (DMR)</th>
                       <th class="col-del"></th>
                     </tr>
                   </thead>
@@ -503,6 +569,7 @@
           <div class="editor-actions-secondary">
             <button type="button" id="btn-ch-download-bin" class="btn btn-secondary btn-sm">Download channels.bin</button>
             <button type="button" id="btn-ch-download-h" class="btn btn-secondary btn-sm">Download channels.h</button>
+            <button type="button" id="btn-ch-export-csv" class="btn btn-secondary btn-sm">Export CHIRP CSV</button>
             <button type="button" id="btn-ch-use-in-flash" class="btn btn-secondary btn-sm">Use in Flash Tab</button>
           </div>
         </div>
@@ -541,22 +608,31 @@
               Connect Radio (Live Monitor)
             </button>
             <span class="conn-hint">Normal power-on mode &mdash; <strong>NOT</strong> burn mode! (115200 baud)</span>
+            <label class="inline-check">
+              <input type="checkbox" id="chk-mon-all-ports" data-show-all-ports>
+              <span>Show all ports</span>
+            </label>
           </div>
 
           <div class="monitor-conn-right">
             <button type="button" id="btn-monitor-audio" class="btn btn-secondary btn-sm" aria-pressed="false">
               Audio: OFF
             </button>
+            <button type="button" id="btn-monitor-rec" class="btn btn-secondary btn-sm" aria-pressed="false" disabled title="Record decoded 8 kHz 16-bit mono WAV audio">
+              Record WAV
+            </button>
             <label class="volume-wrap" for="monitor-volume" title="Audio volume">
               <span class="sr-only">Audio Volume</span>
               <span class="vol-label">Vol</span>
               <input type="range" id="monitor-volume" min="0" max="100" value="80">
             </label>
+            <span id="monitor-ver-pill" class="status-pill pill-muted hidden"></span>
             <span id="monitor-bat-pill" class="status-pill pill-muted">BAT --%</span>
             <span id="monitor-rtx-pill" class="status-pill pill-offline">OFFLINE</span>
           </div>
         </div>
 
+        <div id="monitor-update-banner" class="inline-warn hidden" role="status"></div>
         <div id="monitor-error" class="inline-error hidden" role="alert"></div>
 
         <!-- Two-Column Responsive Layout -->
@@ -566,7 +642,10 @@
             <div class="screen-card">
               <div class="screen-card-head">
                 <span class="screen-label">Live Radio Screen (160&times;128)</span>
-                <button type="button" id="btn-monitor-refresh" class="btn-text" disabled>Refresh Screen</button>
+                <div class="screen-head-actions">
+                  <button type="button" id="btn-monitor-png" class="btn-text" disabled title="Download crisp 640x512 (4x nearest-neighbor) PNG screenshot">Save PNG</button>
+                  <button type="button" id="btn-monitor-refresh" class="btn-text" disabled>Refresh</button>
+                </div>
               </div>
               <div class="screen-bezel">
                 <canvas id="monitor-canvas" width="160" height="128" aria-label="Live Retevis C62 radio screen"></canvas>
@@ -595,7 +674,7 @@
             <div class="control-block">
               <div class="control-head">
                 <span>Virtual Keypad</span>
-                <span class="mono-muted">Shift+Click = Long Press</span>
+                <span class="mono-muted">Shift+Click or Hold &ge;0.6s = Long Press</span>
               </div>
               <div class="keypad-wrap" id="monitor-keypad">
                 <div class="keypad-row keypad-nav">
@@ -665,7 +744,8 @@
                   <button type="button" id="btn-feed-raw" class="filter-btn" data-feed-filter="all">All Raw Logs</button>
                 </div>
                 <div class="feed-actions">
-                  <button type="button" id="btn-feed-save" class="btn-text">Save Log (.txt)</button>
+                  <button type="button" id="btn-feed-save" class="btn-text">Save .txt</button>
+                  <button type="button" id="btn-feed-csv" class="btn-text">Export CSV</button>
                   <button type="button" id="btn-feed-clear" class="btn-text">Clear</button>
                 </div>
               </div>
@@ -673,6 +753,17 @@
                 <div class="feed-empty">Connect your radio to see live calls, decoded APRS packets, and radio logs.</div>
               </div>
             </div>
+
+            <!-- Collapsible Live Radio Settings Panel (WEB-06) -->
+            <details class="sub-details settings-panel" id="monitor-settings-details">
+              <summary>
+                <span>Radio Settings (Live via PC Link)</span>
+                <span id="monitor-settings-status" class="mono-muted">Connect radio to view &amp; edit</span>
+              </summary>
+              <div class="details-body" id="monitor-settings-body">
+                <p class="helper-text">Connect your radio in normal power-on mode to view and change live radio settings.</p>
+              </div>
+            </details>
           </div>
         </div>
       </section>
@@ -745,6 +836,10 @@
       </p>
       <p class="footer-links">
         <a href="https://github.com/ralfstingervip/Ultra62" target="_blank" rel="noopener noreferrer">github.com/ralfstingervip/Ultra62</a>
+        &middot;
+        <a href="https://github.com/ralfstingervip/Ultra62/blob/main/scripts/c62/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+        &middot;
+        <a href="https://github.com/ralfstingervip/Ultra62#legal--responsible-use" target="_blank" rel="noopener noreferrer">Legal &amp; Responsible Use</a>
         &middot;
         <a href="https://github.com/ralfstingervip/Ultra62/issues" target="_blank" rel="noopener noreferrer">Report an Issue</a>
       </p>
