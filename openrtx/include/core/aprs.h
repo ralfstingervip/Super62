@@ -28,6 +28,9 @@ extern "C" {
 #define APRS_DEFAULT_FREQ 145175000U /* Australia (WIA) */
 #define APRS_HEARD_MAX    24         /* stations in the heard list */
 #define APRS_RAW_MAX      8          /* frames buffered for the PC link */
+#define APRS_MSG_MAX      8          /* messages in the inbox/outbox ring */
+#define APRS_SYMBOL_COUNT 8          /* beacon symbol presets */
+#define APRS_PATH_COUNT   5          /* beacon/message digipeater paths */
 
 typedef struct {
     const char *name;
@@ -40,6 +43,18 @@ extern const uint8_t       aprs_nPresets;
 /** The APRS frequency: cached settings.aprsFreq, or default if it is 0. */
 uint32_t aprs_frequency(void);
 void     aprs_setFrequency(uint32_t freq);
+
+/** Map settings.aprsSsid to wire SSID: 0->7, 1..15->1..15, 16->0 (none). */
+uint8_t  aprs_effectiveSsid(uint8_t setting);
+
+/** Cache own callsign & SSID (called by UI on start/settings change). */
+void     aprs_setMyCall(const char *call, uint8_t ssid);
+
+/** Cache own TX digipeater path preset index (0..APRS_PATH_COUNT-1). */
+void     aprs_setPath(uint8_t pathIdx);
+
+/** Last digipeater that echoed our own frame. False if none yet. */
+bool     aprs_lastDigi(char out[11], uint32_t *seq);
 
 /** Enter / leave the APRS mode (UI). */
 void     aprs_start(void);
@@ -110,12 +125,34 @@ bool aprs_txQueue(const uint8_t *frame, size_t len);
 /** Canned beacon message text for idx (0..APRS_BEACON_MSG_COUNT-1). */
 const char *aprs_beaconMsgName(uint8_t idx);
 
-/** Beacon interval in milliseconds (0 = Off, 1..4 = 1/5/10/15 min). */
+/** Format beacon comment text (idx 1: dynamic QRV VFO MHz; idx 5: custom). */
+void aprs_formatBeaconMsg(uint8_t idx, uint32_t vfoHz, const char *comment,
+                          char *out, size_t outSize);
+
+/** Beacon interval in milliseconds (0 = Off, 1..4 = 10/20/30/60 min). */
 uint32_t    aprs_beaconIntervalMs(uint8_t idx);
 const char *aprs_beaconIntervalName(uint8_t idx);
 
+/** Symbol presets (0..APRS_SYMBOL_COUNT-1). */
+const char *aprs_symbolName(uint8_t idx);
+void        aprs_symbolChars(uint8_t idx, char *table, char *code);
+
+/** Digipeater path presets (0..APRS_PATH_COUNT-1). */
+const char *aprs_pathName(uint8_t idx);
+size_t      aprs_pathDigis(uint8_t idx, ax25_addr_t out[AX25_MAX_DIGIS]);
+
 /**
- * Build and queue an on-radio APRS beacon UI frame.
+ * Build and queue an on-radio APRS beacon UI frame with symbol, path,
+ * VFO frequency (for QRV text) and custom comment.
+ */
+enum aprsTxResult aprs_sendBeaconEx(const char *callsign, uint8_t ssid,
+                                    uint8_t msgIdx, int32_t latE4,
+                                    int32_t lonE4, uint8_t symbolIdx,
+                                    uint8_t pathIdx, uint32_t vfoHz,
+                                    const char *comment);
+
+/**
+ * Build and queue an on-radio APRS beacon UI frame (default symbol/path).
  * Formats an uncompressed position packet if latE4 or lonE4 is non-zero
  * (coordinates in 1e-4 degrees), otherwise an APRS status packet.
  */
@@ -123,11 +160,41 @@ enum aprsTxResult aprs_sendBeacon(const char *callsign, uint8_t ssid,
                                   uint8_t msgIdx, int32_t latE4,
                                   int32_t lonE4);
 
+/**
+ * Distance (tenths of km) and 8-point compass bearing between two 1e-4 deg
+ * positions. Returns false if either coordinate is (0,0) or out of range.
+ */
+bool aprs_distBrg(int32_t lat1E4, int32_t lon1E4,
+                  int32_t lat2E4, int32_t lon2E4,
+                  uint32_t *distTenthsKm, char brg[4]);
+
+/* ---- Messaging (inbox ring, auto-ACK, outgoing with 3 retries) ---- */
+
+typedef struct {
+    char     from[10];
+    char     to[10];
+    char     text[68];
+    char     msgId[6];
+    uint32_t rxTick;
+    bool     outgoing;
+    bool     acked;
+    bool     unread;
+} aprs_msg_t;
+
+uint8_t  aprs_msgCount(void);
+bool     aprs_msgGet(uint8_t idx, aprs_msg_t *out);
+uint8_t  aprs_msgUnread(void);
+void     aprs_msgMarkRead(void);
+uint32_t aprs_msgGen(void);
+enum aprsTxResult aprs_sendMessage(const char *to, const char *text);
+
 /** Take the next frame to send (OpMode_APRS). Returns its length or 0. */
 size_t aprs_txNext(uint8_t *buf, size_t bufSize);
 
 /** Counters for the UI and PC link. */
 uint32_t aprs_txTotal(void);
+void     aprs_txDrop(void);
+uint32_t aprs_txDropped(void);
 bool     aprs_txActive(void);
 void     aprs_setTxActive(bool on);
 

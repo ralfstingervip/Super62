@@ -52,6 +52,9 @@ typedef struct {
     bool backup_eflash;
     bool restore_eflash;
     bool txDisable;
+    bool charging;
+    bool monitor;
+    bool reverse;
     uint8_t step_index;
 #ifdef CONFIG_TETRA
     // T mode: main carrier of the cell received last, Hz, 0 if none since
@@ -111,6 +114,12 @@ void state_task();
  * save that follows a change (CONFIG_NVM_SAVE_ON_CHANGE).
  */
 extern uint32_t state_nvmSaves;
+
+/**
+ * Request an expedited NVM save (1 s delay instead of 5 s), e.g. when leaving
+ * a settings menu.
+ */
+void state_requestQuickSave();
 #endif
 
 /**

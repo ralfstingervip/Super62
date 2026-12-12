@@ -110,7 +110,11 @@ typedef struct
 #ifdef CONFIG_DMR_RX
     /* Zero means show all, as for the TETRA fields */
     uint8_t dmrSlotFilter    : 2,  // DMR timeslot shown: 0 both, 1 or 2
-            _dmrReserved     : 6;
+            dmrAdmit         : 2,  // DMR TX admit: 0 always, 1 ch free, 2 CC free
+            dmrTgListedOnly  : 1,  // DMR RX: only listed talkgroups
+            dmrTxPrivate     : 1,  // DMR TX: 0 group, 1 private
+            dmrHideEnc       : 1,  // DMR RX: hide undecrypted encrypted calls
+            dmrTxCcFollowRx  : 1;  // DMR TX CC follows RX CC lock
     uint8_t dmrColourCode;        // DMR colour code shown: 0 any, else CC + 1
 #endif
     uint8_t dimTimer;             // Dim the display after, display_timer_t;
@@ -140,12 +144,14 @@ typedef struct
              _unusedBars   : 1,   // Was the signal bars' switch (removed)
              scanAllModes  : 1,   // Memory scan: FM, M17, DMR and NXDN
                                   // channels, not just the mode in use
-             _topReserved  : 4;
+             txTimeout     : 2,   // TX TOT: 0=180s, 1=60s, 2=120s, 3=Off
+             fmBcl         : 2;   // FM BCL: 0=Off, 1=Carrier, 2=Diff tone
     /* NXDN, zero as before they were added */
     uint8_t  nxdnRan;             // NXDN RAN shown: 0 any, else RAN + 1
     uint8_t  nxdnNoFollow  : 1,   // Trunked: stay on the control channel
              nxdnHideEnc   : 1,   // Encrypted calls not shown or saved
-             _nxdnReserved : 6;
+             nxdnAdmit     : 2,   // NXDN TX admit: 0 always, 1 ch free, 2 RAN free
+             _nxdnReserved : 4;
     /* NXDN transmission, in every build; zero means the default */
     uint8_t  nxdnTxRan;           // RAN sent + 1, 0 for RAN 1
     uint16_t nxdnTxTg;            // Talkgroup called, 0 for 1
@@ -156,7 +162,11 @@ typedef struct
     uint16_t p25Nac;               /* 0 = Any, else NAC + 1 (1..4096) */
     uint8_t  p25NoFollow   : 1,    /* 0 = follow trunk grants, 1 = stay on CC */
              p25ShowEnc    : 1,    /* 0 = skip encrypted calls, 1 = show ENC */
-             _p25Reserved  : 6;
+             p25MonitorAll : 1,    /* 0 = allow list, 1 = monitor all TGs */
+             p25HangIdx    : 2,    /* 0 = 1.5s, 1 = 0s, 2 = 3s, 3 = 5s */
+             p25EmergAny   : 1,    /* 1 = emergency bypasses allow/hold */
+             p25FollowUu   : 1,    /* 0 = follow UU, 1 = skip UU */
+             _p25Reserved  : 1;
     /* YSF, in every build; zero means the default */
     uint8_t  ysfDgId;              /* 0 = Any (DG-ID 00), 1..99 = match DG-ID */
     uint8_t  _ysfReserved;
@@ -184,6 +194,25 @@ typedef struct
     char     dstarTxUr[9];         /* 8-char UR callsign + NUL (""="CQCQCQ  ") */
     char     dstarTxRpt1[9];       /* 8-char RPT1 + NUL (""=direct) */
     char     dstarTxRpt2[9];       /* 8-char RPT2 + NUL (""=direct) */
+    /* v2.1 additions: zero means default for every field */
+    uint8_t  aprsSymbol;           /* 0 = /[, 1..7 preset symbols */
+    uint8_t  aprsPath;             /* 0 = WIDE1-1, 1..4 preset paths */
+    uint8_t  keyP1Short;           /* Programmable P1/P2 keys (0 = default) */
+    uint8_t  keyP1Long;
+    uint8_t  keyP2Short;
+    uint8_t  keyP2Long;
+    uint32_t specCenter;           /* Saved Band Scope center Hz (0 = VFO) */
+    uint8_t  specZoom;             /* Saved Band Scope zoom + 1 (0 = default) */
+    uint8_t  stepIndex;            /* Saved VFO step + 1 (0 = default 12.5k) */
+    uint8_t  digRxBoost      : 2,  /* Digital RX boost: 0=0dB, 1=+3dB, 2=+6dB */
+             digMicGain      : 3,  /* Digital TX mic: 0=Auto, 1=4x, 2=8x, 3=16x */
+             startupSoundOff : 1,  /* 1 = mute power-on tune */
+             keyBeep         : 1,  /* 1 = short key beep via codec */
+             _digPad         : 1;
+    uint16_t dstarRefNum;          /* Last D-STAR reflector 1..999 (0 = 1) */
+    uint8_t  dstarRefPrefix;       /* 0 = REF, 1 = XRF, 2 = DCS */
+    uint8_t  dstarRefMod;          /* 0 = C, 1 = A, 2 = B, 3 = C, 4 = D */
+    char     aprsComment[16];      /* Custom APRS comment (15 chars + NUL) */
 }
 __attribute__((packed)) settings_t;
 
@@ -254,7 +283,11 @@ static const settings_t default_settings =
 #endif
 #ifdef CONFIG_DMR_RX
     0,                            // Both timeslots
-    0,                            // not used
+    0,                            // DMR admit always
+    0,                            // DMR all TGs
+    0,                            // DMR TX group
+    0,                            // DMR show encrypted
+    0,                            // DMR TX CC independent
     0,                            // Any colour code
 #endif
     TIMER_OFF,                    // Display never dimmed
@@ -271,10 +304,12 @@ static const settings_t default_settings =
     0,                            // Battery icon and percentage
     0,                            // not used
     0,                            // Memory scan: the mode in use
-    0,                            // not used
+    0,                            // TX TOT 180 s
+    0,                            // FM BCL off
     0,                            // NXDN any RAN
     0,                            // NXDN trunked calls followed
     0,                            // NXDN encrypted calls shown
+    0,                            // NXDN admit always
     0,                            // not used
     0,                            // NXDN RAN 1 sent
     0,                            // NXDN talkgroup 1 called
@@ -283,6 +318,10 @@ static const settings_t default_settings =
     0,                            // P25 any NAC
     0,                            // P25 follow trunk grants
     0,                            // P25 skip encrypted calls
+    0,                            // P25 allow list
+    0,                            // P25 hang 1.5s
+    0,                            // P25 emergency normal
+    0,                            // P25 follow UU
     0,                            // not used
     0,                            // YSF any DG-ID
     0,                            // not used
@@ -304,6 +343,24 @@ static const settings_t default_settings =
     "CQCQCQ",                     // D-STAR UR callsign
     "",                           // D-STAR RPT1 (direct)
     "",                           // D-STAR RPT2 (direct)
+    0,                            // APRS symbol /[
+    0,                            // APRS path WIDE1-1
+    0,                            // P1 short default (Torch)
+    0,                            // P1 long default (Monitor)
+    0,                            // P2 short default (Replay)
+    0,                            // P2 long default (Replay Stop)
+    0,                            // Band Scope center (VFO)
+    0,                            // Band Scope zoom default
+    0,                            // VFO step default (12.5k)
+    0,                            // Digital RX boost 0 dB
+    0,                            // Digital TX mic Auto
+    0,                            // Startup sound on
+    0,                            // Key beep off
+    0,                            // _digPad
+    0,                            // D-STAR reflector 001
+    0,                            // D-STAR prefix REF
+    0,                            // D-STAR module C
+    "",                           // APRS custom comment
 };
 
 #endif /* SETTINGS_H */

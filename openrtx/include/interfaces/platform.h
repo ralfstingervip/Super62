@@ -7,6 +7,7 @@
 #ifndef PLATFORM_H
 #define PLATFORM_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "core/datetime.h"
@@ -80,6 +81,22 @@ void platform_terminate();
  * This function reads and returns the current battery voltage in millivolt.
  */
 uint16_t platform_getVbat();
+
+/**
+ * Return true while the radio is connected to an active charger.
+ */
+bool platform_isCharging();
+
+#ifdef TARGET_C62
+/** Arm the hardware watchdog after threads have started. */
+void platform_wdtArm(void);
+/** Feed the hardware watchdog (called by main thread when heartbeats advance). */
+void platform_wdtFeed(void);
+/** Record a thread heartbeat (0 = UI, 1 = RTX). */
+void platform_wdtHeartbeat(unsigned id);
+/** Format last recorded crash into buf; returns true if a crash was recorded. */
+bool platform_lastCrash(char *buf, size_t len);
+#endif
 
 /**
  * This function reads and returns the current microphone input level as a

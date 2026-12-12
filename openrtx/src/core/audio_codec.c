@@ -18,6 +18,11 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#ifdef __ZEPHYR__
+#include <zephyr/posix/time.h>
+#else
+#include <time.h>
+#endif
 #include "core/dsp.h"
 #include "hwconfig.h"
 #ifdef CONFIG_REPLAY
@@ -44,6 +49,7 @@ static pathId audioPath;
 
 static uint8_t initCnt = 0;
 static bool running;
+static bool threadCreated;
 
 static bool reqStop;
 static pthread_t codecThread;
@@ -60,34 +66,39 @@ static uint64_t dataBuffer[BUF_SIZE];
 static void *encodeFunc(void *arg);
 static void *decodeFunc(void *arg);
 static bool startThread(const pathId path, void *(*func)(void *));
-static void stopThread();
+static void stopThreadLocked(void);
 
 void codec_init()
 {
     pthread_mutex_lock(&init_mutex);
     initCnt += 1;
-    pthread_mutex_unlock(&init_mutex);
-
-    if (initCnt > 0)
+    if (initCnt > 1) {
+        pthread_mutex_unlock(&init_mutex);
         return;
+    }
 
     running = false;
+    threadCreated = false;
     readPos = 0;
     writePos = 0;
     numElements = 0;
+    pthread_mutex_unlock(&init_mutex);
 }
 
 void codec_terminate()
 {
     pthread_mutex_lock(&init_mutex);
-    initCnt -= 1;
-    pthread_mutex_unlock(&init_mutex);
-
     if (initCnt > 0)
-        return;
+        initCnt -= 1;
 
-    if (running)
-        stopThread();
+    if (initCnt > 0) {
+        pthread_mutex_unlock(&init_mutex);
+        return;
+    }
+
+    if (running || threadCreated)
+        stopThreadLocked();
+    pthread_mutex_unlock(&init_mutex);
 }
 
 bool codec_startEncode(const pathId path)
@@ -102,13 +113,10 @@ bool codec_startDecode(const pathId path)
 
 void codec_stop(const pathId path)
 {
-    if (running == false)
-        return;
-
-    if (audioPath != path)
-        return;
-
-    stopThread();
+    pthread_mutex_lock(&init_mutex);
+    if ((running || threadCreated) && audioPath == path)
+        stopThreadLocked();
+    pthread_mutex_unlock(&init_mutex);
 }
 
 bool codec_running()
@@ -127,15 +135,38 @@ int codec_popFrame(uint8_t *frame, const bool blocking)
     if ((numElements == 0) && (blocking == false))
         return -EAGAIN;
 
-    // Blocking call: wait until some data is pushed
+    // Blocking call: wait with a bounded timeout so RTX can never deadlock if
+    // the encoder stalls or exits unexpectedly.
     pthread_mutex_lock(&data_mutex);
+#ifndef _MIOSIX
+    if ((numElements == 0) && running) {
+        struct timespec ts;
+#ifdef __ZEPHYR__
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+#else
+        clock_gettime(CLOCK_REALTIME, &ts);
+#endif
+        ts.tv_nsec += 200000000L; /* 200 ms */
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec += 1;
+            ts.tv_nsec -= 1000000000L;
+        }
+        while ((numElements == 0) && running) {
+            int wret = pthread_cond_timedwait(&wakeup_cond, &data_mutex, &ts);
+            if (wret == ETIMEDOUT)
+                break;
+        }
+    }
+#else
     while ((numElements == 0) && running) {
         pthread_cond_wait(&wakeup_cond, &data_mutex);
     }
+#endif
 
     if (numElements == 0) {
+        bool stillRunning = running;
         pthread_mutex_unlock(&data_mutex);
-        return -EPERM;
+        return stillRunning ? -ETIMEDOUT : -EPERM;
     }
 
     element = dataBuffer[readPos];
@@ -237,7 +268,12 @@ static void *encodeFunc(void *arg)
 #endif
 
             sample = dsp_dcBlockFilter(&dcBlock, sample);
-            audio.data[outIdx++] = sample * CONFIG_MIC_GAIN;
+            int32_t scaled = (int32_t)sample * CONFIG_MIC_GAIN;
+            if (scaled > 32767)
+                scaled = 32767;
+            else if (scaled < -32768)
+                scaled = -32768;
+            audio.data[outIdx++] = (int16_t)scaled;
         }
 
         // CODEC2 encodes 160 speech samples (20 ms), into 8 bytes: here we
@@ -272,11 +308,6 @@ exit:
     if (codec2 != NULL)
         codec2_destroy(codec2);
     free(adcBuf);
-
-    // In case thread terminates due to invalid path or stream error, detach it
-    // to ensure that its memory gets freed by the OS.
-    if (reqStop == false)
-        pthread_detach(pthread_self());
 
     pthread_mutex_lock(&data_mutex);
     running = false;
@@ -367,11 +398,6 @@ exit:
     if (codec2 != NULL)
         codec2_destroy(codec2);
 
-    // In case thread terminates due to invalid path or stream error, detach it
-    // to ensure that its memory gets freed by the OS.
-    if (reqStop == false)
-        pthread_detach(pthread_self());
-
     pthread_mutex_lock(&data_mutex);
     running = false;
     pthread_cond_broadcast(&wakeup_cond);
@@ -403,14 +429,15 @@ static bool startThread(const pathId path, void *(*func)(void *))
             pthread_mutex_unlock(&init_mutex);
             return false;
         } else {
-            stopThread();
+            stopThreadLocked();
         }
+    } else if (threadCreated) {
+        // Join any prior thread that exited on error before reusing its stack.
+        stopThreadLocked();
     }
 
     running = true;
     audioPath = path;
-    pthread_mutex_unlock(&init_mutex);
-
     readPos = 0;
     writePos = 0;
     numElements = 0;
@@ -436,29 +463,48 @@ static bool startThread(const pathId path, void *(*func)(void *))
 #elif defined(__ZEPHYR__)
     // Allocate and set the stack for CODEC2 thread
     void *codec_thread_stack = malloc(CODEC2_THREAD_STKSIZE * sizeof(uint8_t));
+    if (codec_thread_stack == NULL) {
+        running = false;
+        pthread_mutex_unlock(&init_mutex);
+        return false;
+    }
     pthread_attr_setstack(&codecAttr, codec_thread_stack,
                           CODEC2_THREAD_STKSIZE);
 #endif
 
-    // Start thread
+    // Start thread (pthread_create returns positive errno on failure)
     int ret = pthread_create(&codecThread, &codecAttr, func, &audioPath);
-    if (ret < 0)
+    if (ret != 0) {
         running = false;
+#if defined(__ZEPHYR__) && !defined(CONFIG_CODEC2_STACK_SECTION)
+        free(codec_thread_stack);
+#endif
+        pthread_mutex_unlock(&init_mutex);
+        return false;
+    }
 
-    return running;
+    threadCreated = true;
+    pthread_mutex_unlock(&init_mutex);
+    return true;
 }
 
-static void stopThread()
+static void stopThreadLocked(void)
 {
     reqStop = true;
-    pthread_join(codecThread, NULL);
-    running = false;
+    pthread_mutex_lock(&data_mutex);
+    pthread_cond_broadcast(&wakeup_cond);
+    pthread_mutex_unlock(&data_mutex);
 
+    if (threadCreated) {
+        pthread_join(codecThread, NULL);
+        threadCreated = false;
 #if defined(__ZEPHYR__) && !defined(CONFIG_CODEC2_STACK_SECTION)
-    void *addr;
-    size_t size;
+        void *addr = NULL;
+        size_t size = 0;
 
-    pthread_attr_getstack(&codecAttr, &addr, &size);
-    free(addr);
+        pthread_attr_getstack(&codecAttr, &addr, &size);
+        free(addr);
 #endif
+    }
+    running = false;
 }

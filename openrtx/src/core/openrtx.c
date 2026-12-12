@@ -68,7 +68,8 @@ void openrtx_init()
     display_setBacklightLevel(state.settings.brightness);
 
     #ifdef CONFIG_STARTUP_SOUND
-    startupSound_play();
+    if (!state.settings.startupSoundOff)
+        startupSound_play();
     #endif
 }
 
@@ -80,6 +81,10 @@ void *openrtx_run(void *arg)
 
     // Start the OpenRTX threads
     create_threads();
+
+    #ifdef TARGET_C62
+    platform_wdtArm();
+    #endif
 
     // Jump to the device management thread
     main_thread(NULL);

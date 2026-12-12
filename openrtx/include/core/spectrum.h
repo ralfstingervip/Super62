@@ -106,10 +106,11 @@ bool spectrum_listening(void);
  *
  * @param sqlOpen: the squelch is open at the rx frequency; no sweep until
  * it closes (and LISTEN_MS after).
+ * @param silent: true when squelch is below the floor (no listen gap needed).
  * @return true while the spectrum view has the radio: the mode does
  * nothing else, and receives again normally once it returns false.
  */
-bool spectrum_run(bool sqlOpen);
+bool spectrum_run(bool sqlOpen, bool silent);
 
 /** The sweep's state and counters, for tests (spectrum_debug()) */
 struct spectrumDebug {

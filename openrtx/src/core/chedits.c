@@ -130,12 +130,12 @@ void chedits_apply(uint16_t index, channel_t *ch)
     pthread_mutex_unlock(&mutex);
 }
 
-void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
+bool chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
 {
     if (base->mode == OPMODE_P25 || ch->mode == OPMODE_P25
         || base->mode == OPMODE_YSF || ch->mode == OPMODE_YSF
         || base->mode == OPMODE_DSTAR || ch->mode == OPMODE_DSTAR)
-        return;
+        return true;
 
     pthread_mutex_lock(&mutex);
     struct edit *e = find(index, base->rx_frequency);
@@ -148,7 +148,7 @@ void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
             changedAt = getTick();
         }
         pthread_mutex_unlock(&mutex);
-        return;
+        return true;
     }
 
     if (e == NULL) {
@@ -159,7 +159,7 @@ void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
     if (e == NULL) {
         /* Full: the channel's edit is not kept past this session */
         pthread_mutex_unlock(&mutex);
-        return;
+        return false;
     }
 
     e->index = index;
@@ -182,6 +182,7 @@ void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
     dirty = true;
     changedAt = getTick();
     pthread_mutex_unlock(&mutex);
+    return true;
 }
 
 void chedits_noteSaved(uint16_t slot, const channel_t *ch)
@@ -288,11 +289,12 @@ void chedits_apply(uint16_t index, channel_t *ch)
     (void)ch;
 }
 
-void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
+bool chedits_note(uint16_t index, const channel_t *base, const channel_t *ch)
 {
     (void)index;
     (void)base;
     (void)ch;
+    return true;
 }
 
 void chedits_noteSaved(uint16_t slot, const channel_t *ch)

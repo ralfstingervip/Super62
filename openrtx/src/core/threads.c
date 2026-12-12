@@ -7,6 +7,11 @@
 #include "hwconfig.h"
 #include <pthread.h>
 #include "core/ui.h"
+#ifdef PLATFORM_MOD17
+#include "ui/ui_mod17.h"
+#else
+#include "ui/ui_default.h"
+#endif
 #include "core/state.h"
 #include "core/threads.h"
 #include "core/graphics.h"
@@ -66,19 +71,30 @@ void *ui_threadFunc(void *arg)
     kbd_msg_t   kbd_msg;
     rtxStatus_t rtx_cfg = { 0 };
     bool        sync_rtx = true;
+    bool        prev_low_bat_cap = false;
     long long   time     = 0;
 
     // Load initial state and update the UI
     ui_saveState();
     ui_updateGUI();
 
-    // Keep the splash screen for one second  before rendering the new UI screen
+    // Keep the splash screen briefly (startup sound already held it on screen)
+#ifdef CONFIG_STARTUP_SOUND
+    if(!state.settings.startupSoundOff)
+        sleepFor(0u, 200u);
+    else
+        sleepFor(1u, 0u);
+#else
     sleepFor(1u, 0u);
+#endif
     gfx_render();
 
     while(state.devStatus != SHUTDOWN)
     {
         time = getTick();
+#ifdef TARGET_C62
+        platform_wdtHeartbeat(0);
+#endif
 
         if(input_scanKeyboard(&kbd_msg))
         {
@@ -103,6 +119,12 @@ void *ui_threadFunc(void *arg)
         aprs_setFrequency(state.settings.aprsFreq);
 #endif
         ui_saveState();                     // Save local state copy
+        bool low_bat_cap = (!state.charging && state.charge <= 10u);
+        if(low_bat_cap != prev_low_bat_cap)
+        {
+            prev_low_bat_cap = low_bat_cap;
+            sync_rtx = true;
+        }
         pthread_mutex_unlock(&state_mutex); // Unlock r/w access to radio state
 
         vp_tick();                           // continue playing voice prompts in progress if any.
@@ -136,6 +158,31 @@ void *ui_threadFunc(void *arg)
                                              state.channel.txDcs,
                                              state.channel.txDcsInv);
             rtx_cfg.toneEn      = state.tone_enabled;
+            rtx_cfg.monitor     = state.monitor ? 1u : 0u;
+
+            // FM Reverse: swap RX/TX frequency and tones in rtx_cfg without
+            // mutating state.channel.
+            if(state.reverse && (state.channel.mode == OPMODE_FM)
+               && (state.channel.rx_frequency != state.channel.tx_frequency))
+            {
+                freq_t tmpF         = rtx_cfg.rxFrequency;
+                rtx_cfg.rxFrequency = rtx_cfg.txFrequency;
+                rtx_cfg.txFrequency = tmpF;
+
+                uint8_t  tmpEn   = rtx_cfg.rxToneEn;
+                uint16_t tmpTone = rtx_cfg.rxTone;
+                rtx_cfg.rxToneEn = rtx_cfg.txToneEn;
+                rtx_cfg.rxTone   = rtx_cfg.txTone;
+                rtx_cfg.txToneEn = tmpEn;
+                rtx_cfg.txTone   = tmpTone;
+            }
+
+            // Staged low battery (SYS-04): cap TX power to 1 W at <= 10%
+            if(!state.charging && (state.charge <= 10u)
+               && (rtx_cfg.txPower > 1000u))
+            {
+                rtx_cfg.txPower = 1000u;
+            }
 
             // Enable Tx if channel allows it and we are in UI main screen
             rtx_cfg.txDisable = state.channel.rx_only || state.txDisable;
@@ -185,6 +232,12 @@ void *ui_threadFunc(void *arg)
                 rtx_cfg.txDisable = 1;
             }
 #endif
+
+            // Staged low battery (SYS-04): force TX disable on LOW_BAT screen
+            if(state.ui_screen == LOW_BAT)
+            {
+                rtx_cfg.txDisable = 1;
+            }
 
             pthread_mutex_unlock(&rtx_mutex);
 
@@ -246,6 +299,10 @@ void *main_thread(void *arg)
         // Run state update task
         state_task();
 
+        #ifdef TARGET_C62
+        platform_wdtFeed();
+        #endif
+
         // Run this loop once every 5ms
         time += 5;
         sleepUntil(time);
@@ -265,6 +322,9 @@ void *rtx_threadFunc(void *arg)
 
     while(state.devStatus == RUNNING)
     {
+        #ifdef TARGET_C62
+        platform_wdtHeartbeat(1);
+        #endif
         rtx_task();
     }
 

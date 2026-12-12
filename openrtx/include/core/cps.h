@@ -135,6 +135,11 @@ __attribute__((packed)) fmInfo_t; // 2B
  *                         DMR MODE                                           *
  ******************************************************************************/
 
+/* Per-channel DMR TX flags (dmrInfo_t.txFlags) */
+#define DMR_CH_CC_SET  0x01
+#define DMR_CH_PRIVATE 0x02
+#define DMR_CH_TS_SET  0x04
+
 /**
  * Data structure containing all and only the information for DMR channels.
  */
@@ -145,8 +150,10 @@ typedef struct
 
     uint8_t  dmr_timeslot;         //< DMR timeslot, either 1 or 2
     uint16_t contact_index;        //< Index to retrieve contact from list
+    uint32_t txTg        : 24,     //< Per-channel TX talkgroup (0 = Settings)
+             txFlags     : 8;      //< DMR_CH_* flags
 }
-__attribute__((packed)) dmrInfo_t; // 4B
+__attribute__((packed)) dmrInfo_t; // 8B
 
 /**
  * Enumeration type defining the types of a DMR contact.
@@ -258,9 +265,26 @@ __attribute__((packed)) p25Info_t; // 4B
 typedef struct
 {
     uint8_t rxDgId;             //< 0 = Any (DG-ID 00), 1..99 = match DG-ID
-    uint8_t _pad[3];
+    uint8_t txDgId;             //< 0 = Settings, 1..100 = DG-ID 00..99
+    uint8_t _pad[2];
 }
 __attribute__((packed)) ysfInfo_t; // 4B
+
+
+/******************************************************************************
+ *                         NXDN MODE                                          *
+ ******************************************************************************/
+
+/**
+ * Data structure containing NXDN-specific channel information.
+ */
+typedef struct
+{
+    uint8_t  ran;               //< 0 = Settings, 1..64 = RAN 0..63
+    uint16_t txTg;              //< 0 = Settings, 1..65535 = TX talkgroup
+    uint16_t lcn;               //< 0 = none
+}
+__attribute__((packed)) nxdnInfo_t; // 5B
 
 
 /******************************************************************************
@@ -330,6 +354,7 @@ typedef struct
         p25Info_t   p25;           //< Information block for P25 channels
         ysfInfo_t   ysf;           //< Information block for YSF channels
         dstarInfo_t dstar;         //< Information block for D-STAR channels
+        nxdnInfo_t  nxdn;          //< Information block for NXDN channels
     };
 }
 __attribute__((packed)) channel_t; // 59B

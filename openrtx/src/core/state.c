@@ -28,11 +28,91 @@
 state_t state;
 pthread_mutex_t state_mutex;
 static long long int lastUpdate = 0;
+#if !defined(PLATFORM_GD77) && !defined(PLATFORM_DM1801)
+static uint32_t vbat_q8 = 0;
+#endif
+
+/* Fallback for targets that have not yet implemented platform_isCharging() */
+__attribute__((weak)) bool platform_isCharging(void)
+{
+    return false;
+}
 
 // Commonly used frequency steps, expressed in Hz
 const uint32_t freq_steps[] = { 1000,  5000,  6250,  10000, 12500,
                                 15000, 20000, 25000, 50000, 100000 };
 const size_t n_freq_steps = sizeof(freq_steps) / sizeof(freq_steps[0]);
+
+static void state_sanitiseSettings(void)
+{
+    settings_t *s = &state.settings;
+
+    if (s->brightness > 100)
+        s->brightness = 100;
+    if (s->sqlLevel > 15)
+        s->sqlLevel = 15;
+    if (s->display_timer > TIMER_1H)
+        s->display_timer = TIMER_30S;
+    if (s->dimTimer > TIMER_1H)
+        s->dimTimer = TIMER_OFF;
+    if (s->dimLevel > DIM_LEVEL_MAX)
+        s->dimLevel = 0;
+    if (s->batteryStyle > BATTERY_PERCENT_IN_ICON)
+        s->batteryStyle = BATTERY_ICON_PERCENT;
+    if (s->utc_timezone < -24 || s->utc_timezone > 28)
+        s->utc_timezone = 0;
+    if (s->stepIndex > n_freq_steps)
+        s->stepIndex = 0;
+    if (s->aprsSsid > 16)
+        s->aprsSsid = 7;
+    if (s->aprsBeaconMsg > 5)
+        s->aprsBeaconMsg = 0;
+    if (s->aprsBeaconInt > 4)
+        s->aprsBeaconInt = 0;
+    if (s->aprsLatE4 < -900000 || s->aprsLatE4 > 900000)
+        s->aprsLatE4 = 0;
+    if (s->aprsLonE4 < -1800000 || s->aprsLonE4 > 1800000)
+        s->aprsLonE4 = 0;
+    if (s->aprsSymbol > 7)
+        s->aprsSymbol = 0;
+    if (s->aprsPath > 4)
+        s->aprsPath = 0;
+    if (s->scanRangeStep >= n_freq_steps)
+        s->scanRangeStep = 4;
+    if (s->ysfDgId > 99)
+        s->ysfDgId = 0;
+    if (s->ysfTxDgId > 99)
+        s->ysfTxDgId = 0;
+    if (s->p25Nac > 4096)
+        s->p25Nac = 0;
+    if (s->p25TxNac > 4096)
+        s->p25TxNac = 0;
+    if (s->nxdnRan > 64)
+        s->nxdnRan = 0;
+    if (s->nxdnTxRan > 64)
+        s->nxdnTxRan = 0;
+#ifdef CONFIG_DMR_RX
+    if (s->dmrColourCode > 16)
+        s->dmrColourCode = 0;
+#endif
+    if (s->dmrTxCc > 16)
+        s->dmrTxCc = 0;
+    if (s->dstarRefNum > 999)
+        s->dstarRefNum = 0;
+    if (s->dstarRefPrefix > 2)
+        s->dstarRefPrefix = 0;
+    if (s->dstarRefMod > 4)
+        s->dstarRefMod = 0;
+
+    s->callsign[sizeof(s->callsign) - 1] = '\0';
+    s->m17_dest[sizeof(s->m17_dest) - 1] = '\0';
+    s->M17_meta_text[sizeof(s->M17_meta_text) - 1] = '\0';
+    s->ysfRadioId[sizeof(s->ysfRadioId) - 1] = '\0';
+    s->dstarTxUr[sizeof(s->dstarTxUr) - 1] = '\0';
+    s->dstarTxRpt1[sizeof(s->dstarTxRpt1) - 1] = '\0';
+    s->dstarTxRpt2[sizeof(s->dstarTxRpt2) - 1] = '\0';
+    s->aprsComment[sizeof(s->aprsComment) - 1] = '\0';
+}
 
 void state_init()
 {
@@ -77,6 +157,10 @@ void state_init()
     state.time = platform_getCurrentTime();
 #endif
     state.v_bat = platform_getVbat();
+#if !defined(PLATFORM_GD77) && !defined(PLATFORM_DM1801)
+    vbat_q8 = (uint32_t)state.v_bat << 8;
+#endif
+    state.charging = platform_isCharging();
     state.charge = battery_getCharge(state.v_bat);
     state.rssi = -127.0f;
     state.volume = platform_getVolumeLevel();
@@ -86,15 +170,14 @@ void state_init()
     state.rtxStatus = RTX_OFF;
     state.emergency = false;
     state.txDisable = false;
-    state.step_index = 4; // Default frequency step 12.5kHz
 
-    // Force brightness field to be in range 0 - 100
-    if (state.settings.brightness > 100) {
-        state.settings.brightness = 100;
-    }
+    state_sanitiseSettings();
 
-    if (state.settings.dimTimer > TIMER_1H) {
-        state.settings.dimTimer = TIMER_OFF;
+    if (state.settings.stepIndex > 0u
+        && (size_t)(state.settings.stepIndex - 1u) < n_freq_steps) {
+        state.step_index = state.settings.stepIndex - 1u;
+    } else {
+        state.step_index = 4; // Default frequency step 12.5kHz
     }
 }
 
@@ -140,6 +223,7 @@ void state_terminate()
  */
 #define SAVE_CHECK_MS 1000
 #define SAVE_DELAY_MS 5000
+#define SAVE_QUICK_MS 1000
 #define SAVE_RETRY_MS 60000 /* After a failed save */
 
 uint32_t state_nvmSaves;
@@ -148,11 +232,18 @@ static uint32_t pendingCrc; /* Changed contents waiting to settle */
 static long long pendingSince;
 static long long lastCheck;
 static bool crcKnown;
+static volatile bool quickSaveReq;
+
+void state_requestQuickSave()
+{
+    quickSaveReq = true;
+}
 
 static void saveOnChange()
 {
     long long now = getTick();
-    if ((now - lastCheck) < SAVE_CHECK_MS)
+    bool quick = quickSaveReq;
+    if (!quick && (now - lastCheck) < SAVE_CHECK_MS)
         return;
     lastCheck = now;
 
@@ -178,21 +269,26 @@ static void saveOnChange()
         crcKnown = true;
         return;
     }
-    if (crc == savedCrc)
+    if (crc == savedCrc) {
+        quickSaveReq = false;
         return;
+    }
     if (crc != pendingCrc) {
         pendingCrc = crc;
         pendingSince = now;
         return;
     }
-    if ((now - pendingSince) < SAVE_DELAY_MS)
+    long long delay = quick ? SAVE_QUICK_MS : SAVE_DELAY_MS;
+    if ((now - pendingSince) < delay)
         return;
 
     if (nvm_writeSettingsAndVfo(&settings, &vfo) == 0) {
         savedCrc = crc;
+        quickSaveReq = false;
         state_nvmSaves++;
     } else {
         /* Do not hammer the flash: try again later */
+        quickSaveReq = false;
         pendingSince = now + SAVE_RETRY_MS - SAVE_DELAY_MS;
     }
 }
@@ -213,9 +309,8 @@ void state_task()
     pthread_mutex_lock(&state_mutex);
 
     /*
-     * Low-pass filtering with a time constant of 10s when updated at 1Hz
-     * Original computation: state.v_bat = 0.02*vbat + 0.98*state.v_bat
-     * Peak error is 18mV when input voltage is 49mV.
+     * Low-pass filtering in Q24.8 fixed point (alpha = 2/100, zero integer
+     * truncation bias).
      *
      * NOTE: GD77 and DM-1801 already have an hardware low-pass filter on the
      * vbat pin. Adding also the digital one seems to cause more troubles than
@@ -225,8 +320,9 @@ void state_task()
 #if defined(PLATFORM_GD77) || defined(PLATFORM_DM1801)
     state.v_bat = vbat;
 #else
-    state.v_bat -= (state.v_bat * 2) / 100;
-    state.v_bat += (vbat * 2) / 100;
+    uint32_t sample_q8 = (uint32_t)vbat << 8;
+    vbat_q8 = (vbat_q8 * 98u + sample_q8 * 2u + 50u) / 100u;
+    state.v_bat = (uint16_t)((vbat_q8 + 128u) >> 8);
 #endif
 
     /*
@@ -237,7 +333,12 @@ void state_task()
     uint16_t vol = platform_getVolumeLevel() + state.volume;
     state.volume = vol / 2;
 
-    state.charge = battery_getCharge(state.v_bat);
+    state.charging = platform_isCharging();
+    uint8_t rawCharge = battery_getCharge(state.v_bat);
+    if (state.charging || rawCharge < state.charge
+        || rawCharge >= (uint8_t)(state.charge + 5u)) {
+        state.charge = rawCharge;
+    }
     state.rssi = rtx_getRssi();
 
 #ifdef CONFIG_RTC

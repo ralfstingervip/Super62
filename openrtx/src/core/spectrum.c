@@ -201,7 +201,7 @@ static bool release(void)
     return false;
 }
 
-bool spectrum_run(bool sqlOpen)
+bool spectrum_run(bool sqlOpen, bool silent)
 {
     uint32_t t = now();
 
@@ -287,6 +287,11 @@ bool spectrum_run(bool sqlOpen)
                 wfPush();
                 done = work;
                 dbg.sweeps++;
+            }
+            if (silent) {
+                /* Squelch below floor: keep sweeping without release churn */
+                pthread_mutex_unlock(&mutex);
+                break;
             }
             /* Listen at the rx frequency before the next sweep */
             listenUntil = end + LISTEN_MS;

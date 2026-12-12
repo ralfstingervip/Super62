@@ -46,7 +46,7 @@
 #include "fonts/symbols/Symbols8pt7b.h"
 
 // Variable swap macro
-#define DEG_RAD 0.017453292519943295769236907684886
+#define DEG_RAD 0.017453292519943295769236907684886f
 #define SIN(x) sinf((x) * DEG_RAD)
 #define COS(x) cosf((x) * DEG_RAD)
 #define MIN(X, Y) (((X) < (Y)) ? (X) : (Y))
@@ -97,6 +97,17 @@ typedef struct {
     uint16_t r : 5;
 } rgb565_t;
 
+#ifdef TARGET_C62
+static inline rgb565_t _bswapRgb565(rgb565_t px)
+{
+    uint16_t raw;
+    memcpy(&raw, &px, sizeof(raw));
+    raw = __builtin_bswap16(raw);
+    memcpy(&px, &raw, sizeof(px));
+    return px;
+}
+#endif
+
 static rgb565_t _true2highColor(color_t true_color)
 {
     rgb565_t high_color;
@@ -104,7 +115,11 @@ static rgb565_t _true2highColor(color_t true_color)
     high_color.g = true_color.g >> 2;
     high_color.b = true_color.b >> 3;
 
+#ifdef TARGET_C62
+    return _bswapRgb565(high_color);
+#else
     return high_color;
+#endif
 }
 
 #elif defined CONFIG_PIX_FMT_BW
@@ -182,6 +197,7 @@ static uint8_t dlBuild[GFX_DL_MAX] DL_STORE;
 static uint8_t dlPub[GFX_DL_MAX] DL_STORE;
 static size_t dlLen, dlPubLen;
 static bool dlFull, dlPubFull;
+static bool renderedOnce;
 static volatile uint32_t dlPubSeq;     /* Odd while being published */
 static uint8_t dlDepth;                /* Inside a recorded call */
 static size_t dlLastPixels = SIZE_MAX; /* Offset of the last pixel run */
@@ -290,6 +306,9 @@ void gfx_init()
     // buffer
     memset(framebuffer, 0x00, sizeof(framebuffer));
     memset(text, 0x00, 32);
+#ifdef CONFIG_GFX_DISPLAY_LIST
+    renderedOnce = false;
+#endif
 }
 
 void gfx_terminate()
@@ -306,10 +325,18 @@ void gfx_renderRows(uint8_t startRow, uint8_t endRow)
 static volatile uint32_t renders;
 void gfx_render()
 {
+#ifdef CONFIG_GFX_DISPLAY_LIST
+    if (renderedOnce && !dlFull && !dlPubFull && dlLen == dlPubLen
+        && memcmp(dlBuild, dlPub, dlLen) == 0) {
+        FB_DONE();
+        return;
+    }
+#endif
     display_render(framebuffer);
     renders++;
 #ifdef CONFIG_GFX_DISPLAY_LIST
     dlPublish();
+    renderedOnce = true;
 #endif
     FB_DONE();
 }
@@ -383,13 +410,23 @@ inline void gfx_setPixel(point_t pos, color_t color)
     // Blend old pixel value and new one
     if (color.alpha < 255) {
         uint8_t alpha = color.alpha;
+#ifdef TARGET_C62
+        rgb565_t new_pixel = _bswapRgb565(_true2highColor(color));
+        rgb565_t old_pixel =
+            _bswapRgb565(framebuffer[pos.x + pos.y * CONFIG_SCREEN_WIDTH]);
+#else
         rgb565_t new_pixel = _true2highColor(color);
         rgb565_t old_pixel = framebuffer[pos.x + pos.y * CONFIG_SCREEN_WIDTH];
+#endif
         rgb565_t pixel;
         pixel.r = ((255 - alpha) * old_pixel.r + alpha * new_pixel.r) / 255;
         pixel.g = ((255 - alpha) * old_pixel.g + alpha * new_pixel.g) / 255;
         pixel.b = ((255 - alpha) * old_pixel.b + alpha * new_pixel.b) / 255;
+#ifdef TARGET_C62
+        framebuffer[pos.x + pos.y * CONFIG_SCREEN_WIDTH] = _bswapRgb565(pixel);
+#else
         framebuffer[pos.x + pos.y * CONFIG_SCREEN_WIDTH] = pixel;
+#endif
     } else {
         framebuffer[pos.x + pos.y * CONFIG_SCREEN_WIDTH] =
             _true2highColor(color);

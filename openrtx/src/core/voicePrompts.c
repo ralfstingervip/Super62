@@ -281,7 +281,9 @@ static void beep_flush()
     memset(beepSeriesBuffer, 0, sizeof(beepSeriesBuffer));
     currentBeepDuration = 0;
     beepSeriesIndex = 0;
+#ifndef TARGET_C62
     disableSpkOutput();
+#endif
 }
 
 /**
@@ -652,7 +654,9 @@ void vp_beep(uint16_t freq, uint16_t duration)
     currentBeepDuration = duration;
     beepSeriesIndex = 0;
     platform_beepStart(freq);
+#ifndef TARGET_C62
     enableSpkOutput();
+#endif
 }
 
 void vp_beepSeries(const uint16_t *beepSeries)
@@ -663,7 +667,9 @@ void vp_beepSeries(const uint16_t *beepSeries)
     if (currentBeepDuration != 0)
         return;
 
+#ifndef TARGET_C62
     enableSpkOutput();
+#endif
 
     if (beepSeries == NULL)
         return;

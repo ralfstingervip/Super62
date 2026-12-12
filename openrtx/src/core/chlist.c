@@ -124,7 +124,7 @@ static uint32_t openDmr(const uint8_t *ext, size_t room)
         const uint8_t *r = ext + DMR_HEADER_SIZE + i * DMR_SIZE;
         if (!strOk(strAt, size, rd32(r + 4)))
             return 0;
-        if ((rd32(r) & 0xff000000u) == 0)
+        if ((rd32(r) & CHLIST_NXDN_NAME) == 0u)
             contacts++;
     }
 
@@ -185,12 +185,15 @@ static void openP25(const uint8_t *ext, size_t room)
 
     bool hasAllow = false;
     uint16_t prevTg = 0;
+    uint16_t prevSys = 0;
     for (unsigned i = 0; i < ntg; i++) {
         const uint8_t *r = ext + tgsAt + i * P25_TG_SIZE;
         uint16_t tgid = rd16(r);
-        if (i > 0 && tgid <= prevTg)
+        uint16_t sysId = rd16(r + 10);
+        if (i > 0 && (tgid < prevTg || (tgid == prevTg && sysId <= prevSys)))
             return;
         prevTg = tgid;
+        prevSys = sysId;
         if (!strOk(strAt, size, rd32(r + 4)))
             return;
         if (r[2] & CHLIST_P25_ALLOW)
@@ -368,7 +371,8 @@ bool chlist_channel(size_t i, struct chlistChannel *out)
     out->rxTone = r[15];
     out->txTone = r[16];
     out->toneFlags = r[17]; /* 0 in images from before DCS */
-    out->reserved = r[18];  /* P25 site index (0xFF = none), 0 on others */
+    out->reserved = r[18];  /* P25 site index (0xFF = none), DMR CC/TS, NXDN LCN lo */
+    out->extra = r[19];     /* NXDN LCN hi (0 on older lists) */
     return true;
 }
 
@@ -426,22 +430,35 @@ size_t chlist_dmrCount(void)
     return nDmrContacts;
 }
 
-bool chlist_dmrContact(size_t i, uint32_t *id, const char **name)
+bool chlist_dmrContactEx(size_t i, uint32_t *id, const char **name,
+                         uint8_t *flags)
 {
+    if (dmrImg == NULL || i >= nDmrContacts)
+        return false;
     uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
                    + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
     /* The i-th DMR name: NXDN's (CHLIST_NXDN_NAME) share the table */
     for (size_t n = 0; n < nDmr; n++) {
         const uint8_t *r = dmrImg + DMR_HEADER_SIZE + n * DMR_SIZE;
-        if ((rd32(r) & 0xff000000u) != 0)
+        uint32_t ident = rd32(r);
+        if ((ident & CHLIST_NXDN_NAME) != 0u)
             continue;
         if (i-- == 0) {
-            *id = rd32(r) & 0xffffff;
-            *name = (const char *)dmrImg + strAt + rd32(r + 4);
+            if (id != NULL)
+                *id = ident & CHLIST_DMR_ID_MASK;
+            if (name != NULL)
+                *name = (const char *)dmrImg + strAt + rd32(r + 4);
+            if (flags != NULL)
+                *flags = (uint8_t)(ident >> 24);
             return true;
         }
     }
     return false;
+}
+
+bool chlist_dmrContact(size_t i, uint32_t *id, const char **name)
+{
+    return chlist_dmrContactEx(i, id, name, NULL);
 }
 
 bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
@@ -460,31 +477,61 @@ bool chlist_dmrKey(size_t channel, uint8_t key[5], uint8_t *keyId)
     return false;
 }
 
-/* The name of an entry of the names table: its ID, in its top byte 0 for
- * DMR, CHLIST_NXDN_NAME for NXDN */
-static const char *nameOf(uint32_t key)
+/*
+ * Binary search in the DMR/NXDN names table: sorted by (ident & 0x01ffffffu),
+ * where bit 24 is 0 for DMR and CHLIST_NXDN_NAME for NXDN; bits 25..31 carry
+ * optional DMR contact flags.
+ */
+static const uint8_t *findDmr(uint32_t key)
 {
-    uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
-                   + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
-    for (unsigned i = 0; i < nDmr; i++) {
-        const uint8_t *r = dmrImg + DMR_HEADER_SIZE + i * DMR_SIZE;
-        if (rd32(r) == key)
-            return (const char *)dmrImg + strAt + rd32(r + 4);
+    if (dmrImg == NULL || nDmr == 0)
+        return NULL;
+
+    size_t lo = 0;
+    size_t hi = nDmr;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        const uint8_t *r = dmrImg + DMR_HEADER_SIZE + mid * DMR_SIZE;
+        uint32_t cur = rd32(r) & (CHLIST_NXDN_NAME | CHLIST_DMR_ID_MASK);
+        if (cur == key)
+            return r;
+        if (cur < key)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
     return NULL;
 }
 
+static const char *nameOf(uint32_t key)
+{
+    const uint8_t *r = findDmr(key);
+    if (r == NULL)
+        return NULL;
+    uint32_t strAt = DMR_HEADER_SIZE + (uint32_t)nDmr * DMR_SIZE
+                   + (uint32_t)nDmrKeys * DMR_KEY_SIZE;
+    return (const char *)dmrImg + strAt + rd32(r + 4);
+}
+
+uint8_t chlist_dmrFlags(uint32_t id)
+{
+    const uint8_t *r = findDmr(id & CHLIST_DMR_ID_MASK);
+    if (r == NULL)
+        return 0;
+    return (uint8_t)(rd32(r) >> 24);
+}
+
 const char *chlist_dmrName(uint32_t id)
 {
-    return nameOf(id & 0xffffff);
+    return nameOf(id & CHLIST_DMR_ID_MASK);
 }
 
 const char *chlist_nxdnName(uint32_t id)
 {
-    return nameOf((id & 0xffff) | CHLIST_NXDN_NAME);
+    return nameOf((id & 0xffffu) | CHLIST_NXDN_NAME);
 }
 
-static const uint8_t *findP25Tg(uint16_t tgid)
+static const uint8_t *findP25TgSys(uint16_t tgid, uint16_t sysId)
 {
     if (p25Img == NULL || nP25Tg == 0)
         return NULL;
@@ -494,20 +541,29 @@ static const uint8_t *findP25Tg(uint16_t tgid)
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         const uint8_t *r = p25Img + p25TgsAt + mid * P25_TG_SIZE;
-        uint16_t cur = rd16(r);
-        if (cur == tgid)
-            return r;
-        if (cur < tgid)
+        if (rd16(r) < tgid)
             lo = mid + 1;
         else
             hi = mid;
     }
-    return NULL;
+
+    const uint8_t *fallback = NULL;
+    for (size_t i = lo; i < nP25Tg; i++) {
+        const uint8_t *r = p25Img + p25TgsAt + i * P25_TG_SIZE;
+        if (rd16(r) != tgid)
+            break;
+        uint16_t recSys = rd16(r + 10);
+        if (sysId != 0u && recSys == sysId)
+            return r;
+        if (recSys == 0u && fallback == NULL)
+            fallback = r;
+    }
+    return fallback;
 }
 
-const char *chlist_p25TgName(uint16_t tgid, uint8_t *flags)
+const char *chlist_p25TgNameSys(uint16_t tgid, uint16_t sysId, uint8_t *flags)
 {
-    const uint8_t *r = findP25Tg(tgid);
+    const uint8_t *r = findP25TgSys(tgid, sysId);
     if (r == NULL) {
         if (flags != NULL)
             *flags = 0;
@@ -516,6 +572,11 @@ const char *chlist_p25TgName(uint16_t tgid, uint8_t *flags)
     if (flags != NULL)
         *flags = r[2];
     return (const char *)p25Img + p25StrAt + rd32(r + 4);
+}
+
+const char *chlist_p25TgName(uint16_t tgid, uint8_t *flags)
+{
+    return chlist_p25TgNameSys(tgid, 0u, flags);
 }
 
 const char *chlist_p25RidName(uint32_t rid)
@@ -539,10 +600,15 @@ const char *chlist_p25RidName(uint32_t rid)
     return NULL;
 }
 
+bool chlist_p25TgBlockedSys(uint16_t tgid, uint16_t sysId)
+{
+    const uint8_t *r = findP25TgSys(tgid, sysId);
+    return r != NULL && (r[2] & CHLIST_P25_BLOCK) != 0;
+}
+
 bool chlist_p25TgBlocked(uint16_t tgid)
 {
-    const uint8_t *r = findP25Tg(tgid);
-    return r != NULL && (r[2] & CHLIST_P25_BLOCK) != 0;
+    return chlist_p25TgBlockedSys(tgid, 0u);
 }
 
 bool chlist_p25TgHasAllow(void)
@@ -550,9 +616,9 @@ bool chlist_p25TgHasAllow(void)
     return p25HasAllow;
 }
 
-bool chlist_p25TgAllowed(uint16_t tgid, uint8_t *prio)
+bool chlist_p25TgAllowedSys(uint16_t tgid, uint16_t sysId, uint8_t *prio)
 {
-    const uint8_t *r = findP25Tg(tgid);
+    const uint8_t *r = findP25TgSys(tgid, sysId);
     if (r != NULL && (r[2] & CHLIST_P25_BLOCK) != 0)
         return false;
     if (p25HasAllow) {
@@ -565,6 +631,11 @@ bool chlist_p25TgAllowed(uint16_t tgid, uint8_t *prio)
     if (prio != NULL)
         *prio = (r != NULL) ? r[3] : 0;
     return true;
+}
+
+bool chlist_p25TgAllowed(uint16_t tgid, uint8_t *prio)
+{
+    return chlist_p25TgAllowedSys(tgid, 0u, prio);
 }
 
 size_t chlist_p25SiteCcs(uint8_t siteIdx, uint32_t *outHz, size_t max)

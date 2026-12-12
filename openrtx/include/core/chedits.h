@@ -51,8 +51,9 @@ void chedits_apply(uint16_t index, channel_t *ch);
  * @param index: the channel's place in the list.
  * @param base: the channel as the list has it.
  * @param ch: the channel as changed.
+ * @return false when the edit table is full (CHEDITS_MAX), true otherwise.
  */
-void chedits_note(uint16_t index, const channel_t *base, const channel_t *ch);
+bool chedits_note(uint16_t index, const channel_t *base, const channel_t *ch);
 
 /**
  * A saved FM channel was changed: to be saved again.

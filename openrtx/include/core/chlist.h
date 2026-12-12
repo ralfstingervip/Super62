@@ -111,7 +111,8 @@ struct chlistChannel {
     uint8_t rxTone;
     uint8_t txTone;
     uint8_t toneFlags; /**< CHLIST_RX_DCS... (or P25 channel flags) */
-    uint8_t reserved;  /**< P25 site index (0xFF = none), 0 on other modes */
+    uint8_t reserved;  /**< P25 site index (0xFF = none), DMR CC/TS, NXDN LCN lo */
+    uint8_t extra;     /**< Byte 19 of channel record (NXDN LCN hi, 0 on old lists) */
 };
 
 /* Tone flags of a channel: its tones are DCS codes, and inverted */
@@ -210,6 +211,20 @@ const char *chlist_dmrName(uint32_t id);
 /* NXDN names (NXDN_ID) are kept with the DMR ones, this bit set in the ID */
 #define CHLIST_NXDN_NAME 0x01000000u
 
+/* Optional flags in top byte of DMR contact IDs (bits 25..31) */
+#define CHLIST_DMR_PRIVATE    0x02000000u
+#define CHLIST_DMR_BLOCK      0x04000000u
+#define CHLIST_DMR_PRIO_SHIFT 27u
+#define CHLIST_DMR_PRIO_MASK  0x78000000u
+#define CHLIST_DMR_ID_MASK    0x00ffffffu
+
+/** Return the raw top-byte flags of a DMR contact (CHLIST_DMR_* shifted >> 24). */
+uint8_t chlist_dmrFlags(uint32_t id);
+
+/** DMR contact by index with raw top-byte flags. */
+bool chlist_dmrContactEx(size_t i, uint32_t *id, const char **name,
+                         uint8_t *flags);
+
 /**
  * The name of an NXDN talkgroup or unit, from the list's NXDN_ID entries.
  *
@@ -234,6 +249,7 @@ const char *chlist_nxdnName(uint32_t id);
  * @return alias string, or NULL if not listed.
  */
 const char *chlist_p25TgName(uint16_t tgid, uint8_t *flags);
+const char *chlist_p25TgNameSys(uint16_t tgid, uint16_t sysId, uint8_t *flags);
 
 /**
  * Look up a P25 radio unit ID (RID) alias from the "P25X" extension.
@@ -245,6 +261,7 @@ const char *chlist_p25RidName(uint32_t rid);
 
 /** @return true if tgid is explicitly marked CHLIST_P25_BLOCK. */
 bool chlist_p25TgBlocked(uint16_t tgid);
+bool chlist_p25TgBlockedSys(uint16_t tgid, uint16_t sysId);
 
 /** @return true if at least one P25 talkgroup has CHLIST_P25_ALLOW set. */
 bool chlist_p25TgHasAllow(void);
@@ -257,6 +274,7 @@ bool chlist_p25TgHasAllow(void);
  * @return true if allowed.
  */
 bool chlist_p25TgAllowed(uint16_t tgid, uint8_t *prio);
+bool chlist_p25TgAllowedSys(uint16_t tgid, uint16_t sysId, uint8_t *prio);
 
 /**
  * Copy the control channel frequencies (Hz) for a P25 site by index.

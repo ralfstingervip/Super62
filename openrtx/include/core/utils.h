@@ -22,7 +22,9 @@ extern "C" {
  * @param x: array.
  * @return number of elements.
  */
+#ifndef ARRAY_SIZE
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
+#endif
 
 /**
  * Perform division of two integer numbers, with rounding up of the result.
@@ -138,6 +140,52 @@ static inline int32_t fixedPointToCoord(const int32_t value, const uint8_t unit)
     tmp /= ((1 << 23) - 1);
 
     return tmp;
+}
+
+/**
+ * Convert squelch level (0..15) to dBm threshold.
+ * On C62, level 0 is open (-127 dBm) and levels 1..15 span -106..-64 dBm
+ * in 3 dB steps so default level 4 (-97 dBm) sits cleanly above the -101..-104
+ * dBm noise floor.
+ */
+static inline rssi_t sql_levelToDbm(uint8_t level)
+{
+    if (level == 0u)
+        return -127;
+    if (level > 15u)
+        level = 15u;
+#ifdef TARGET_C62
+    return (rssi_t)(-106 + ((int)(level - 1u) * 3));
+#else
+    return (rssi_t)(-127 + ((int)level * 66) / 15);
+#endif
+}
+
+/**
+ * Check whether a user callsign is configured (non-empty and not "N0CALL").
+ */
+static inline bool callsign_isSet(const char *cs)
+{
+    if (cs == NULL)
+        return false;
+    while (*cs == ' ')
+        cs++;
+    if (*cs == '\0')
+        return false;
+    /* Reject default placeholder "N0CALL" (case-insensitive, ignoring trailing spaces) */
+    const char *def = "N0CALL";
+    size_t i = 0;
+    for (; def[i] != '\0'; i++)
+    {
+        char c = cs[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        if (c != def[i])
+            return true;
+    }
+    while (cs[i] == ' ')
+        i++;
+    return cs[i] != '\0';
 }
 
 #ifdef __cplusplus

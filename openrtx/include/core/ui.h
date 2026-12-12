@@ -91,6 +91,29 @@ void ui_settingsChanged(void);
 bool ui_dwActive(void);
 
 /**
+ * \brief Whether an FM scanner (Range scan or FM VFO/mem scan) is active.
+ */
+bool ui_scanActive(void);
+
+/**
+ * \brief Start or stop APRS mode from outside the UI (e.g. PC link @A 1/0).
+ */
+void ui_requestAprs(bool on);
+
+enum uiToastKind
+{
+    UI_TOAST_INFO = 0,
+    UI_TOAST_OK   = 1,
+    UI_TOAST_WARN = 2,
+    UI_TOAST_ERR  = 3
+};
+
+/**
+ * \brief Display a short non-blocking status toast bar on screen (UI thread).
+ */
+void ui_toast(const char *msg, uint16_t ms, uint8_t kind);
+
+/**
  * This function terminates the User Interface.
  */
 void ui_terminate();

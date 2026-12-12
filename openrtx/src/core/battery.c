@@ -6,7 +6,7 @@
 
 #include "core/battery.h"
 #include "hwconfig.h"
-#include <math.h>
+#include <stddef.h>
 
 /*
  * Minimum and maximum battery voltages expressed in fixed point Q8.8 format.
@@ -17,8 +17,28 @@
 static const uint16_t vcell_max = 0x0414;   // 4.08V
 static const uint16_t vcell_min = 0x039C;   // 3.61V
 #elif defined (CONFIG_BAT_LIION)
-static const uint16_t vcell_max = 0x0433;   // 4.15V
-static const uint16_t vcell_min = 0x0333;   // 3.2V
+/*
+ * Piecewise-linear Li-ion OCV-to-SoC table (per-cell mV -> %).
+ * For a 2S pack (CONFIG_BAT_NCELLS == 2): 6.40 V = 0%, 7.20 V = 10%,
+ * 7.64 V = 50%, 8.30 V = 100%.
+ */
+static const struct {
+    uint16_t mv;
+    uint8_t pct;
+} liion_lut[] = {
+    { 3200,   0 },
+    { 3450,   5 },
+    { 3600,  10 },
+    { 3680,  20 },
+    { 3730,  30 },
+    { 3770,  40 },
+    { 3820,  50 },
+    { 3870,  60 },
+    { 3930,  70 },
+    { 4000,  80 },
+    { 4080,  90 },
+    { 4150, 100 },
+};
 #elif defined(CONFIG_BAT_NONE)
 #else
 #error Please define a battery type into platform/targets/.../hwconfig.h
@@ -26,9 +46,28 @@ static const uint16_t vcell_min = 0x0333;   // 3.2V
 
 uint8_t battery_getCharge(uint16_t vbat)
 {
-    #ifdef CONFIG_BAT_NONE
+    #if defined(CONFIG_BAT_NONE)
     /* Return full charge if no battery is present. */
     (void) vbat;
+    return 100;
+    #elif defined(CONFIG_BAT_LIION)
+    const uint32_t vcell = (uint32_t)vbat / CONFIG_BAT_NCELLS;
+    const size_t n = sizeof(liion_lut) / sizeof(liion_lut[0]);
+
+    if (vcell <= liion_lut[0].mv)
+        return 0;
+    if (vcell >= liion_lut[n - 1].mv)
+        return 100;
+
+    for (size_t i = 1; i < n; i++) {
+        if (vcell <= liion_lut[i].mv) {
+            uint32_t dv = liion_lut[i].mv - liion_lut[i - 1].mv;
+            uint32_t dp = liion_lut[i].pct - liion_lut[i - 1].pct;
+            uint32_t num = (vcell - liion_lut[i - 1].mv) * dp + (dv / 2u);
+            return (uint8_t)(liion_lut[i - 1].pct + num / dv);
+        }
+    }
+
     return 100;
     #else
 
