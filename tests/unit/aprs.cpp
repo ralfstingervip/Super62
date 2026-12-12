@@ -249,7 +249,30 @@ static void parseTests()
 
     parse(":VK5URD   :Hello{001");
     CHECK(in.type == APRS_MESSAGE && strcmp(in.name, "VK5URD") == 0
-          && strcmp(in.text, "Hello{001") == 0);
+          && strcmp(in.text, "Hello") == 0 && strcmp(in.msgId, "001") == 0
+          && !in.isAck && !in.isRej);
+
+    parse(":VK5URD   :Reply ack{42}1a");
+    CHECK(in.type == APRS_MESSAGE && strcmp(in.text, "Reply ack") == 0
+          && strcmp(in.msgId, "42") == 0 && !in.isAck && !in.isRej);
+
+    parse(":VK5URD   :ack001");
+    CHECK(in.type == APRS_MESSAGE && in.isAck && !in.isRej
+          && strcmp(in.msgId, "001") == 0);
+
+    parse(":VK5URD   :rej99");
+    CHECK(in.type == APRS_MESSAGE && !in.isAck && in.isRej
+          && strcmp(in.msgId, "99") == 0);
+
+    /* Third-party '}' packet unwrap (single level) */
+    Bytes tp = makeFrame("VK5IG-10", "APRS", { "WIDE1-1" },
+                         str("}VK5ABC-9>APZ062,TCPIP*,qAC,T2SYD:!4903.50N/07201.75W-Hi"));
+    CHECK(ax25_decode(tp.data(), tp.size(), &fr));
+    char innerSrc[10] = { 0 };
+    aprs_parseFrameEx(&fr, &in, innerSrc);
+    CHECK(in.viaIgate && strcmp(innerSrc, "VK5ABC-9") == 0
+          && in.type == APRS_POSITION && in.hasPos
+          && strcmp(in.text, "Hi") == 0);
 
     parse(";LEADER   *092345z4903.50N/07201.75W>088/036");
     CHECK(in.type == APRS_OBJECT && strcmp(in.name, "LEADER") == 0
@@ -278,6 +301,15 @@ static void parseTests()
     CHECK(near(in.lat, 33427333) && near(in.lon, -72129000));
     CHECK(in.symCode == '>' && in.symTable == '/');
     CHECK(strcmp(in.text, "Hi") == 0);
+    CHECK(!in.emergency && strcmp(in.micEStatus, "Returning") == 0);
+    CHECK(in.hasSpeedCourse && in.speedKmh == 113 && in.courseDeg == 212);
+
+    /* Mic-E Emergency (A/B/C = 000) */
+    Bytes me = makeFrame("VK5URD", "332U6T", {}, str("`d#f\"((>/SOS"));
+    CHECK(ax25_decode(me.data(), me.size(), &fr));
+    aprs_parseFrame(&fr, &in);
+    CHECK(in.type == APRS_MICE && in.hasPos && in.emergency
+          && strcmp(in.micEStatus, "Emergency") == 0);
 
     /* Mic-E with out-of-range longitude minutes (0xFF - 28 - 60 = 167 > 59) */
     Bytes badMice = makeFrame("VK5URD", "S32U6T", {},
@@ -523,16 +555,21 @@ static void coreTests()
 
     CHECK(aprs_beaconIntervalMs(0) == 0U
           && strcmp(aprs_beaconIntervalName(0), "Off") == 0);
-    CHECK(aprs_beaconIntervalMs(1) == 60000U
-          && strcmp(aprs_beaconIntervalName(1), "1 min") == 0);
-    CHECK(aprs_beaconIntervalMs(2) == 300000U
-          && strcmp(aprs_beaconIntervalName(2), "5 min") == 0);
-    CHECK(aprs_beaconIntervalMs(3) == 600000U
-          && strcmp(aprs_beaconIntervalName(3), "10 min") == 0);
-    CHECK(aprs_beaconIntervalMs(4) == 900000U
-          && strcmp(aprs_beaconIntervalName(4), "15 min") == 0);
+    CHECK(aprs_beaconIntervalMs(1) == 600000U
+          && strcmp(aprs_beaconIntervalName(1), "10 min") == 0);
+    CHECK(aprs_beaconIntervalMs(2) == 1200000U
+          && strcmp(aprs_beaconIntervalName(2), "20 min") == 0);
+    CHECK(aprs_beaconIntervalMs(3) == 1800000U
+          && strcmp(aprs_beaconIntervalName(3), "30 min") == 0);
+    CHECK(aprs_beaconIntervalMs(4) == 3600000U
+          && strcmp(aprs_beaconIntervalName(4), "60 min") == 0);
     CHECK(aprs_beaconIntervalMs(99) == 0U
           && strcmp(aprs_beaconIntervalName(99), "Off") == 0);
+
+    /* Effective SSID mapping: 0->7, 1..15->1..15, 16->0 */
+    CHECK(aprs_effectiveSsid(0) == 7U);
+    CHECK(aprs_effectiveSsid(9) == 9U);
+    CHECK(aprs_effectiveSsid(16) == 0U);
 
     /* Stopped -> APRS_TX_OFF */
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_OFF);
@@ -546,12 +583,12 @@ static void coreTests()
     CHECK(aprs_sendBeacon("N0CALL", 0, 0, 0, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("n0call", 7, 0, 0, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("N0CALL-1", 7, 0, 0, 0) == APRS_TX_BAD);
-    CHECK(aprs_sendBeacon("W1AW-7", 7, 0, 0, 0) == APRS_TX_BAD);
+    CHECK(aprs_sendBeacon("VK5URD-16", 0, 0, 0, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("VK5URD/P", 7, 0, 0, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("ABCDEFG", 0, 0, 0, 0) == APRS_TX_BAD);
-    CHECK(ax25_encodeUi("APU062", 0, "W1AW-7", 7, "WIDE1", 1, ">test",
+    CHECK(ax25_encodeUi("APZ062", 0, "W1AW-7", 7, "WIDE1", 1, ">test",
                         buf, sizeof(buf)) == 0U);
-    CHECK(ax25_encodeUi("APU062", 0, "VK5URD", 16, "WIDE1", 1, ">test",
+    CHECK(ax25_encodeUi("APZ062", 0, "VK5URD", 16, "WIDE1", 1, ">test",
                         buf, sizeof(buf)) == 0U);
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 900001, 0) == APRS_TX_BAD);
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, -1800001) == APRS_TX_BAD);
@@ -561,23 +598,30 @@ static void coreTests()
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_BAND);
     aprs_setFrequency(145175000U);
 
-    /* Status beacon (latE4 == 0 && lonE4 == 0) */
+    /* Status beacon (latE4 == 0 && lonE4 == 0), tocall APZ062 */
     CHECK(aprs_sendBeacon("VK5URD", 7, 0, 0, 0) == APRS_TX_OK);
     n = aprs_txNext(buf, sizeof(buf));
     CHECK(n > 0U);
     ax25_frame_t bfr;
     aprs_info_t bin;
     CHECK(ax25_decode(buf, n, &bfr));
-    CHECK(strcmp(bfr.dst, "APU062") == 0 && strcmp(bfr.src, "VK5URD-7") == 0
+    CHECK(strcmp(bfr.dst, "APZ062") == 0 && strcmp(bfr.src, "VK5URD-7") == 0
           && bfr.nDigi == 1 && strcmp(bfr.digi[0], "WIDE1-1") == 0);
     aprs_parseFrame(&bfr, &bin);
     CHECK(bin.type == APRS_STATUS && !bin.hasPos
           && strcmp(bin.text, "Ultra 62 handheld") == 0);
 
-    /* Position beacon (S/E hemisphere: Adelaide -34.9285, +138.6007) */
+    /* Optional -SSID in callsign when aprsSsid == 0 */
+    CHECK(aprs_sendBeacon("W1AW-5", 0, 0, 0, 0) == APRS_TX_OK);
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    CHECK(strcmp(bfr.src, "W1AW-5") == 0);
+
+    /* Position beacon (S/E hemisphere: Adelaide -34.9285, +138.6007), '=' prefix */
     CHECK(aprs_sendBeacon("VK5URD", 9, 3, -349285, 1386007) == APRS_TX_OK);
     n = aprs_txNext(buf, sizeof(buf));
     CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    CHECK(bfr.infoLen > 0 && bfr.info[0] == '=');
     aprs_parseFrame(&bfr, &bin);
     CHECK(bin.type == APRS_POSITION && bin.hasPos);
     CHECK(abs(bin.lat - (-34928500)) <= 200
@@ -585,15 +629,92 @@ static void coreTests()
     CHECK(bin.symTable == '/' && bin.symCode == '['
           && strcmp(bin.text, "Portable / SOTA") == 0);
 
-    /* Position beacon (N/W hemisphere: +49.0583, -72.0292) */
-    CHECK(aprs_sendBeacon("VK5URD", 0, 1, 490583, -720292) == APRS_TX_OK);
+    /* Extended beacon: symbol Car (/>), 2-hop path, dynamic QRV VFO MHz */
+    CHECK(aprs_sendBeaconEx("VK5URD", 16, 1, 490583, -720292, 1, 1,
+                            146520000U, nullptr) == APRS_TX_OK);
     n = aprs_txNext(buf, sizeof(buf));
     CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    CHECK(strcmp(bfr.src, "VK5URD") == 0 && bfr.nDigi == 2
+          && strcmp(bfr.digi[0], "WIDE1-1") == 0
+          && strcmp(bfr.digi[1], "WIDE2-1") == 0);
     aprs_parseFrame(&bfr, &bin);
     CHECK(bin.type == APRS_POSITION && bin.hasPos);
     CHECK(abs(bin.lat - 49058333) <= 10 && abs(bin.lon - (-72029167)) <= 10);
-    CHECK(bin.symTable == '/' && bin.symCode == '['
-          && strcmp(bin.text, "QRV on 145.175 / FM") == 0);
+    CHECK(bin.symTable == '/' && bin.symCode == '>'
+          && strcmp(bin.text, "QRV 146.520 MHz") == 0);
+
+    /* Custom comment beacon (idx 5) + fallback */
+    CHECK(aprs_sendBeaconEx("VK5URD", 7, 5, 0, 0, 0, 4, 0, "SOTA VK5/SE-001")
+          == APRS_TX_OK);
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    CHECK(bfr.nDigi == 0);
+    aprs_parseFrame(&bfr, &bin);
+    CHECK(bin.type == APRS_STATUS
+          && strcmp(bin.text, "SOTA VK5/SE-001") == 0);
+
+    /* Distance & bearing (float math) */
+    uint32_t dist = 0;
+    char brg[4] = { 0 };
+    CHECK(!aprs_distBrg(0, 0, 10000, 10000, &dist, brg));
+    CHECK(aprs_distBrg(-349285, 1386007, -339285, 1386007, &dist, brg));
+    CHECK(dist >= 1100U && dist <= 1125U && strcmp(brg, "N") == 0);
+
+    /* Digipeated own frame detection & omit from heard[] */
+    aprs_setMyCall("VK5URD", 7);
+    uint8_t heardBefore = aprs_heardCount();
+    Bytes ownDigi = makeFrame("VK5URD-7", "APZ062", { "VK5RAA-1", "WIDE2-1" },
+                              str(">Echo"));
+    ownDigi[7 * 3 - 1] |= 0x80; /* H bit on VK5RAA-1 */
+    aprs_rxFrame(ownDigi.data(), ownDigi.size());
+    char digiOut[11] = { 0 };
+    uint32_t digiSeq = 0;
+    CHECK(aprs_lastDigi(digiOut, &digiSeq) && digiSeq == 1U
+          && strcmp(digiOut, "VK5RAA-1") == 0);
+    CHECK(aprs_heardCount() == heardBefore);
+
+    /* Message inbox, dedup, auto-ACK, and outgoing message + ACK cancel */
+    Bytes inMsg = makeFrame("VK5ABC-9", "APZ062", {},
+                            str(":VK5URD-7 :Hello there{12"));
+    aprs_rxFrame(inMsg.data(), inMsg.size());
+    CHECK(aprs_msgCount() >= 1U && aprs_msgUnread() == 1U);
+    aprs_msg_t msg;
+    CHECK(aprs_msgGet(0, &msg) && !msg.outgoing && msg.unread
+          && strcmp(msg.from, "VK5ABC-9") == 0
+          && strcmp(msg.text, "Hello there") == 0
+          && strcmp(msg.msgId, "12") == 0);
+    /* Auto-ACK was queued */
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    aprs_parseFrame(&bfr, &bin);
+    CHECK(bin.type == APRS_MESSAGE && bin.isAck
+          && strcmp(bin.name, "VK5ABC-9") == 0
+          && strcmp(bin.msgId, "12") == 0);
+    /* Duplicate (from, id) does not add another inbox item */
+    uint8_t mcBefore = aprs_msgCount();
+    aprs_rxFrame(inMsg.data(), inMsg.size());
+    CHECK(aprs_msgCount() == mcBefore);
+    aprs_msgMarkRead();
+    CHECK(aprs_msgUnread() == 0U);
+
+    /* Outgoing message + incoming ACK marks it acked */
+    CHECK(aprs_sendMessage("VK5ABC-9", "Roger 73") == APRS_TX_OK);
+    n = aprs_txNext(buf, sizeof(buf));
+    CHECK(n > 0U && ax25_decode(buf, n, &bfr));
+    aprs_parseFrame(&bfr, &bin);
+    CHECK(bin.type == APRS_MESSAGE && strcmp(bin.name, "VK5ABC-9") == 0
+          && strcmp(bin.text, "Roger 73") == 0 && bin.msgId[0] != '\0');
+    CHECK(aprs_msgGet(0, &msg) && msg.outgoing && !msg.acked);
+    char ackPkt[32];
+    snprintf(ackPkt, sizeof(ackPkt), ":VK5URD-7 :ack%s", bin.msgId);
+    Bytes ackRx = makeFrame("VK5ABC-9", "APZ062", {}, str(ackPkt));
+    aprs_rxFrame(ackRx.data(), ackRx.size());
+    CHECK(aprs_msgGet(0, &msg) && msg.outgoing && msg.acked);
+
+    /* TX drop counter */
+    CHECK(aprs_txDropped() == 0U);
+    aprs_txDrop();
+    CHECK(aprs_txDropped() == 1U);
 
     /* Queue full -> APRS_TX_FULL */
     for (int i = 0; i < APRS_TXQ_MAX; i++)

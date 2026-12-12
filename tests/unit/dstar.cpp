@@ -534,4 +534,31 @@ TEST_CASE("D-STAR status ring buffer, dedup, hang time, skip, and clear",
     REQUIRE(dstarStatus_recentCount() == DSTAR_STATUS_RECENT);
     dstarStatus_clear();
     REQUIRE(dstarStatus_recentCount() == 0u);
+
+    /* One-shot UR override (DST-01) */
+    char ur[9] = { 0 };
+    dstarStatus_clearOneShotUr();
+    REQUIRE_FALSE(dstarStatus_getOneShotUr(ur));
+    dstarStatus_setOneShotUr("REF001CL");
+    REQUIRE(dstarStatus_getOneShotUr(ur));
+    REQUIRE(std::string(ur) == "REF001CL");
+    dstarStatus_clearOneShotUr();
+    REQUIRE_FALSE(dstarStatus_getOneShotUr(ur));
+
+    /* Repeater callsign formatting (DST-02) & blank default MY2 (DST-03) */
+    char rpt[9] = { 0 };
+    dstarTx_formatRpt("w1aw b", rpt);
+    REQUIRE(std::string(rpt) == "W1AW   B");
+    dstarTx_formatRpt("VK5URD B", rpt);
+    REQUIRE(std::string(rpt) == "VK5URD B");
+    dstarTx_formatRpt("   ", rpt);
+    REQUIRE(std::string(rpt) == "");
+
+    char ext[4];
+    dstarTx_ext4(nullptr, ext);
+    REQUIRE(memcmp(ext, "    ", 4u) == 0);
+    dstarTx_ext4("", ext);
+    REQUIRE(memcmp(ext, "    ", 4u) == 0);
+    dstarTx_ext4("ht", ext);
+    REQUIRE(memcmp(ext, "HT  ", 4u) == 0);
 }

@@ -1849,7 +1849,24 @@ TEST_CASE("YSF TX DN late-entry Short DCH recovery and default DG-ID 00",
     REQUIRE(ctx.harness.fichs[0].sql == 0u);
     REQUIRE(ctx.harness.fichs[0].sq == 0u);
     REQUIRE(ctx.fn5Rem == "     00001");
+    REQUIRE(std::string(ctx.harness.ends[0].radioId) == "00001");
     REQUIRE(ctx.harness.vd2Voice.size() == 30u);
     for (uint8_t e : ctx.harness.vd2Errs)
         REQUIRE(e == 0u);
+
+    /* Per-channel TX DG-ID override helper (YSF-01) */
+    channel_t ch;
+    settings_t st;
+    memset(&ch, 0, sizeof(ch));
+    memset(&st, 0, sizeof(st));
+    st.ysfTxDgId = 42u;
+    ch.mode = OPMODE_YSF;
+    ch.ysf.txDgId = 0u;
+    REQUIRE(ysfTx_effectiveDgId(&ch, &st) == 42u);
+    ch.ysf.txDgId = 1u; /* 1 -> DG-ID 00 */
+    REQUIRE(ysfTx_effectiveDgId(&ch, &st) == 0u);
+    ch.ysf.txDgId = 26u; /* 26 -> DG-ID 25 */
+    REQUIRE(ysfTx_effectiveDgId(&ch, &st) == 25u);
+    ch.mode = OPMODE_FM;
+    REQUIRE(ysfTx_effectiveDgId(&ch, &st) == 42u);
 }

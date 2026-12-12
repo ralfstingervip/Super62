@@ -202,3 +202,156 @@ TEST_CASE("DMR contacts follow the channel list image", "[chlist]")
     chlist_close();
     REQUIRE(chlist_dmrCount() == 0);
 }
+
+TEST_CASE("DMR contact flags and NXDN names coexist in DMRC", "[chlist]")
+{
+    std::vector<uint8_t> image = load();
+    image.resize((image.size() + 3) & ~(size_t)3, 0);
+
+    auto put32 = [](std::vector<uint8_t> &v, uint32_t x) {
+        for (int i = 0; i < 4; i++)
+            v.push_back((uint8_t)(x >> (8 * i)));
+    };
+
+    static const char names[] = "Alice\0Spam TG\0NXDN Ops";
+    std::vector<uint8_t> rest;
+    /* Sorted by (ident & 0x01ffffffu): 1001, 2002, (CHLIST_NXDN_NAME | 500) */
+    const uint32_t aliceId = 1001u | CHLIST_DMR_PRIVATE
+                           | (3u << CHLIST_DMR_PRIO_SHIFT);
+    const uint32_t spamId  = 2002u | CHLIST_DMR_BLOCK;
+    const uint32_t nxdnId  = 500u  | CHLIST_NXDN_NAME;
+    put32(rest, aliceId); put32(rest, 0u);
+    put32(rest, spamId);  put32(rest, 6u);
+    put32(rest, nxdnId);  put32(rest, 14u);
+    rest.insert(rest.end(), names, names + sizeof(names));
+
+    std::vector<uint8_t> ext = { 'D', 'M', 'R', 'C', 2, 0, 3, 0 };
+    put32(ext, (uint32_t)(20 + rest.size()));
+    put32(ext, chlist_crc32(rest.data(), rest.size()));
+    put32(ext, 0u); /* 0 keys */
+    ext.insert(ext.end(), rest.begin(), rest.end());
+    image.insert(image.end(), ext.begin(), ext.end());
+
+    REQUIRE(chlist_open(image.data(), image.size()) == 0);
+    REQUIRE(chlist_dmrCount() == 2); /* Excludes CHLIST_NXDN_NAME entry */
+
+    REQUIRE(std::strcmp(chlist_dmrName(1001u), "Alice") == 0);
+    REQUIRE(chlist_dmrFlags(1001u) == (uint8_t)(aliceId >> 24));
+    REQUIRE(std::strcmp(chlist_dmrName(2002u), "Spam TG") == 0);
+    REQUIRE(chlist_dmrFlags(2002u) == (uint8_t)(CHLIST_DMR_BLOCK >> 24));
+    REQUIRE(chlist_dmrFlags(9999u) == 0u);
+    REQUIRE(std::strcmp(chlist_nxdnName(500u), "NXDN Ops") == 0);
+    REQUIRE(chlist_nxdnName(501u) == nullptr);
+
+    uint32_t cid = 0u;
+    const char *cname = nullptr;
+    uint8_t cflags = 0u;
+    REQUIRE(chlist_dmrContactEx(0, &cid, &cname, &cflags));
+    REQUIRE(cid == 1001u);
+    REQUIRE(std::strcmp(cname, "Alice") == 0);
+    REQUIRE(cflags == (uint8_t)(aliceId >> 24));
+
+    REQUIRE(chlist_dmrContactEx(1, &cid, &cname, &cflags));
+    REQUIRE(cid == 2002u);
+    REQUIRE(std::strcmp(cname, "Spam TG") == 0);
+    REQUIRE(cflags == (uint8_t)(CHLIST_DMR_BLOCK >> 24));
+    REQUIRE_FALSE(chlist_dmrContactEx(2, &cid, &cname, &cflags));
+
+    chlist_close();
+}
+
+TEST_CASE("P25X multi-system talkgroups and channel extra byte", "[chlist]")
+{
+    auto put16 = [](std::vector<uint8_t> &v, uint16_t x) {
+        v.push_back((uint8_t)(x & 0xffu));
+        v.push_back((uint8_t)(x >> 8));
+    };
+    auto put32 = [](std::vector<uint8_t> &v, uint32_t x) {
+        for (int i = 0; i < 4; i++)
+            v.push_back((uint8_t)(x >> (8 * i)));
+    };
+
+    /* Minimal OCHL with 1 channel carrying byte 18 (reserved) and byte 19 (extra) */
+    static const char chNames[] = "NXDN LCN";
+    std::vector<uint8_t> body;
+    put32(body, 451250000u); /* rxHz */
+    put32(body, 456250000u); /* txHz */
+    put32(body, 0u);         /* nameOff */
+    body.push_back(7u);      /* mode (NXDN) */
+    body.push_back(0u);      /* bw */
+    body.push_back(0u);      /* flags */
+    body.push_back(13u);     /* rxTone: RAN 12 -> 13 */
+    body.push_back(0xE8u);   /* txTone: TG 1000 lo */
+    body.push_back(0x03u);   /* toneFlags: TG 1000 hi */
+    body.push_back(0x34u);   /* reserved: LCN lo */
+    body.push_back(0x12u);   /* extra: LCN hi (0x1234) */
+    body.insert(body.end(), chNames, chNames + sizeof(chNames));
+
+    std::vector<uint8_t> image = { 'O', 'C', 'H', 'L' };
+    put16(image, CHLIST_VERSION);
+    put16(image, CHLIST_HEADER_SIZE);
+    put32(image, (uint32_t)(CHLIST_HEADER_SIZE + body.size()));
+    put32(image, chlist_crc32(body.data(), body.size()));
+    put16(image, 1u); /* 1 channel */
+    put16(image, 0u); /* filters */
+    put16(image, 0u); /* ids */
+    put16(image, 0u); /* las */
+    put16(image, 0u); /* ranges */
+    put16(image, 0u); /* reserved */
+    put32(image, (uint32_t)(CHLIST_HEADER_SIZE + 20u)); /* strAt */
+    image.insert(image.end(), body.begin(), body.end());
+    image.resize((image.size() + 3) & ~(size_t)3, 0);
+
+    /* P25X extension with duplicate TGID 100 across sysId 0, 0x1A2, 0x2B3 */
+    static const char p25Names[] = "Global 100\0Metro Fire\0County Waste";
+    std::vector<uint8_t> p25Rest;
+    auto putTg = [&](uint16_t tgid, uint8_t fl, uint8_t prio, uint32_t off,
+                     uint16_t nac, uint16_t sysId) {
+        put16(p25Rest, tgid);
+        p25Rest.push_back(fl);
+        p25Rest.push_back(prio);
+        put32(p25Rest, off);
+        put16(p25Rest, nac);
+        put16(p25Rest, sysId);
+    };
+    putTg(100u, CHLIST_P25_ALLOW, 2u, 0u,  0u, 0u);
+    putTg(100u, CHLIST_P25_ALLOW, 5u, 11u, 0u, 0x1A2u);
+    putTg(100u, CHLIST_P25_BLOCK, 0u, 22u, 0u, 0x2B3u);
+    p25Rest.insert(p25Rest.end(), p25Names, p25Names + sizeof(p25Names));
+
+    std::vector<uint8_t> p25Ext = { 'P', '2', '5', 'X' };
+    put16(p25Ext, 1u); /* version */
+    put16(p25Ext, 3u); /* nTgs */
+    put32(p25Ext, (uint32_t)(20 + p25Rest.size()));
+    put32(p25Ext, chlist_crc32(p25Rest.data(), p25Rest.size()));
+    put16(p25Ext, 0u); /* nRids */
+    put16(p25Ext, 0u); /* nSites */
+    p25Ext.insert(p25Ext.end(), p25Rest.begin(), p25Rest.end());
+    image.insert(image.end(), p25Ext.begin(), p25Ext.end());
+
+    REQUIRE(chlist_open(image.data(), image.size()) == 0);
+
+    struct chlistChannel ch;
+    REQUIRE(chlist_channel(0, &ch));
+    REQUIRE(ch.reserved == 0x34u);
+    REQUIRE(ch.extra == 0x12u);
+
+    uint8_t fl = 0u;
+    uint8_t prio = 0u;
+    REQUIRE(chlist_p25TgHasAllow());
+    REQUIRE(std::strcmp(chlist_p25TgNameSys(100u, 0x1A2u, &fl), "Metro Fire") == 0);
+    REQUIRE(fl == CHLIST_P25_ALLOW);
+    REQUIRE(std::strcmp(chlist_p25TgNameSys(100u, 0x2B3u, &fl), "County Waste") == 0);
+    REQUIRE(fl == CHLIST_P25_BLOCK);
+    /* Unlisted sysId falls back to sysId == 0 entry */
+    REQUIRE(std::strcmp(chlist_p25TgNameSys(100u, 0x999u, &fl), "Global 100") == 0);
+    REQUIRE(fl == CHLIST_P25_ALLOW);
+
+    REQUIRE(chlist_p25TgBlockedSys(100u, 0x2B3u));
+    REQUIRE_FALSE(chlist_p25TgBlockedSys(100u, 0x1A2u));
+    REQUIRE(chlist_p25TgAllowedSys(100u, 0x1A2u, &prio));
+    REQUIRE(prio == 5u);
+    REQUIRE_FALSE(chlist_p25TgAllowedSys(100u, 0x2B3u, &prio));
+
+    chlist_close();
+}

@@ -6,6 +6,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include "protocols/TETRA/TetraFilter.h"
+#include "protocols/TETRA/TetraIds.h"
 #include "chlist_load.h"
 
 /* Filters and identities of tests/unit/tetra_ids_list.h */
@@ -149,4 +150,43 @@ TEST_CASE("TETRA filter holds back a call stopped on the keypad until it ends",
         REQUIRE(tetraFilter_call(&f, 1, LINE1_CALLS, 0, false));
         REQUIRE(tetraFilter_passes(&f, 1));
     }
+}
+
+TEST_CASE("TETRA filter rejects ignored SSIs even under All unless held",
+          "[tetra][filter]")
+{
+    tetraIds_userInit();
+    tetraIds_clearIgnored();
+    tetraIds_release();
+
+    tetraFilter f;
+    tetraFilter_init(&f);
+    tetraFilter_select(&f, ALL);
+
+    REQUIRE(tetraIds_toggleIgnore(LINE1_CALLS));
+
+    // Rejected under "All" (filter == 0) across call, traffic, sds, passes
+    REQUIRE_FALSE(tetraFilter_call(&f, 10, LINE1_CALLS, DISPATCHER, false));
+    REQUIRE_FALSE(tetraFilter_passes(&f, 10));
+    REQUIRE_FALSE(tetraFilter_traffic(&f, 10, DISPATCHER, false));
+    REQUIRE_FALSE(tetraFilter_traffic(&f, 10, DISPATCHER, true));
+    REQUIRE_FALSE(tetraFilter_traffic(&f, 0, LINE1_CALLS, false));
+    REQUIRE_FALSE(tetraFilter_sds(&f, DISPATCHER, LINE1_CALLS));
+    REQUIRE_FALSE(tetraFilter_sds(&f, LINE1_CALLS, DISPATCHER));
+
+    // Non-ignored calls still pass under "All"
+    REQUIRE(tetraFilter_call(&f, 11, LINE2_CALLS, DISPATCHER, false));
+    REQUIRE(tetraFilter_passes(&f, 11));
+    REQUIRE(tetraFilter_traffic(&f, 11, DISPATCHER, false));
+    REQUIRE(tetraFilter_sds(&f, DISPATCHER, LINE2_CALLS));
+
+    // Explicit HOLD bypasses Ignore for that SSI
+    tetraIds_hold(LINE1_CALLS);
+    tetraFilter_select(&f, tetraIds_selectedFilter());
+    REQUIRE(tetraFilter_passes(&f, 10));
+    REQUIRE(tetraFilter_traffic(&f, 10, DISPATCHER, false));
+    REQUIRE(tetraFilter_sds(&f, DISPATCHER, LINE1_CALLS));
+
+    tetraIds_release();
+    tetraIds_clearIgnored();
 }

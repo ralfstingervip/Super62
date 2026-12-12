@@ -167,3 +167,47 @@ TEST_CASE("TETRA talkgroup hold", "[tetra][ids]")
     tetraIds_hold(0);
     REQUIRE(tetraIds_selectedFilter() == 2);
 }
+
+TEST_CASE("TETRA user talkgroup Ignore and Save overrides", "[tetra][ids]")
+{
+    selectAll();
+    tetraIds_userInit();
+    tetraIds_clearIgnored();
+    REQUIRE(tetraIds_ignoredCount() == 0);
+
+    uint8_t sel = tetraIds_selection();
+    REQUIRE_FALSE(tetraIds_isIgnored(100010));
+    REQUIRE(tetraIds_inFilter(100010, 0));
+    REQUIRE(tetraIds_inFilter(100010, 1));
+
+    // Toggling Ignore bumps selection and excludes from All and named filters
+    REQUIRE(tetraIds_toggleIgnore(100010));
+    REQUIRE(tetraIds_selection() != sel);
+    REQUIRE(tetraIds_isIgnored(100010));
+    REQUIRE(tetraIds_ignoredCount() == 1);
+    REQUIRE_FALSE(tetraIds_inFilter(100010, 0));
+    REQUIRE_FALSE(tetraIds_inFilter(100010, 1));
+
+    // Holding an ignored SSI bypasses ignore for HOLD
+    const size_t HOLD = tetraIds_filterCount();
+    tetraIds_hold(100010);
+    REQUIRE(tetraIds_inFilter(100010, HOLD));
+    tetraIds_release();
+
+    // Toggling Save marks SSI as saved independent of Ignore
+    REQUIRE_FALSE(tetraIds_isSaved(100010));
+    REQUIRE(tetraIds_toggleSave(100010));
+    REQUIRE(tetraIds_isSaved(100010));
+    REQUIRE(tetraIds_isIgnored(100010));
+
+    // Clear ignored leaves Save intact
+    tetraIds_clearIgnored();
+    REQUIRE(tetraIds_ignoredCount() == 0);
+    REQUIRE_FALSE(tetraIds_isIgnored(100010));
+    REQUIRE(tetraIds_isSaved(100010));
+    REQUIRE(tetraIds_inFilter(100010, 0));
+
+    // Clean up Save flag
+    REQUIRE_FALSE(tetraIds_toggleSave(100010));
+    REQUIRE_FALSE(tetraIds_isSaved(100010));
+}

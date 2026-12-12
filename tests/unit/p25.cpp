@@ -1623,7 +1623,8 @@ TEST_CASE("P25 Trunking IDEN math, uint64 overflow, TDMA skip, and broadcasts",
     REQUIRE(ccListHas(t, 433150000u));
     REQUIRE_FALSE(ccListHas(t, 433600000u));
 
-    /* ADJ_STS_BCST (0x3C) records neighbor WITHOUT overwriting current site */
+    /* ADJ_STS_BCST (0x3C) records foreign neighbor WITHOUT overwriting current
+     * site or adding a different system's CC to our hunt list */
     makeAdjSts(tsbk, 0x333u, 9u, 14u, 0x3104u, 0x70u);
     p25Trunk_onTsbk(&t, tsbk, 1200);
     REQUIRE(t.sysId == 0x1A2u);
@@ -1634,9 +1635,14 @@ TEST_CASE("P25 Trunking IDEN math, uint64 overflow, TDMA skip, and broadcasts",
     REQUIRE(t.neighbors[0].rfssId == 9u);
     REQUIRE(t.neighbors[0].siteId == 14u);
     REQUIRE(t.neighbors[0].ccHz == 433250000u);
-    REQUIRE(ccListHas(t, 433250000u));
+    REQUIRE_FALSE(ccListHas(t, 433250000u));
 
-    /* AMBT ADJ_STS_BCST also keeps current site intact and adds neighbor */
+    /* Same-system ADJ_STS_BCST adds neighbor CC to our hunt list */
+    makeAdjSts(tsbk, 0x1A2u, 9u, 15u, 0x3106u, 0x70u);
+    p25Trunk_onTsbk(&t, tsbk, 1210);
+    REQUIRE(ccListHas(t, 433275000u));
+
+    /* AMBT ADJ_STS_BCST (same sysId) keeps current site intact and adds neighbor */
     uint8_t mbtHdr[12];
     uint8_t mbtData[12];
     memset(mbtHdr, 0, sizeof(mbtHdr));
@@ -1644,8 +1650,8 @@ TEST_CASE("P25 Trunking IDEN math, uint64 overflow, TDMA skip, and broadcasts",
     mbtHdr[0] = 0x17u;
     mbtHdr[1] = 0x3Du;
     mbtHdr[2] = 0x00u;
-    mbtHdr[4] = 0x04u;
-    mbtHdr[5] = 0x44u; /* nSys = 0x444 */
+    mbtHdr[4] = 0x01u;
+    mbtHdr[5] = 0xA2u; /* nSys = 0x1A2 (same system) */
     mbtHdr[6] = 0x01u;
     mbtHdr[7] = 0x3Cu; /* ADJ_STS_BCST */
     mbtData[0] = 11u;  /* nRfss */
@@ -2495,4 +2501,311 @@ TEST_CASE("P25 Trellis soft decode handles huge impulse spike", "[p25][fec]")
     uint8_t out[12] = { 0 };
     REQUIRE(p25_trellisDecodeSoft(wire, out));
     REQUIRE(memcmp(in, out, 12u) == 0);
+}
+
+TEST_CASE("P25 TX effective NAC prefers channel non-wildcard NAC", "[p25][tx]")
+{
+    channel_t ch;
+    std::memset(&ch, 0, sizeof(ch));
+    ch.mode = OPMODE_P25;
+
+    /* Channel non-wildcard rxNac overrides setting NAC */
+    ch.p25.rxNac = 0x3A1u + 1u;
+    REQUIRE(p25Tx_effectiveNac(&ch, 0x293u + 1u) == 0x3A1u);
+
+    /* Channel wildcard $F7E / $F7F falls back to setting NAC */
+    ch.p25.rxNac = 0xF7Eu + 1u;
+    REQUIRE(p25Tx_effectiveNac(&ch, 0x150u + 1u) == 0x150u);
+    ch.p25.rxNac = 0xF7Fu + 1u;
+    REQUIRE(p25Tx_effectiveNac(&ch, 0u) == 0x293u);
+
+    /* Setting NAC wildcard also falls back to default 0x293 */
+    ch.p25.rxNac = 0u;
+    REQUIRE(p25Tx_effectiveNac(&ch, 0xF7Eu + 1u) == 0x293u);
+    REQUIRE(p25Tx_effectiveNac(&ch, 0xF7Fu + 1u) == 0x293u);
+
+    /* Non-P25 channel or NULL uses setting NAC */
+    ch.mode = OPMODE_FM;
+    ch.p25.rxNac = 0x3A1u + 1u;
+    REQUIRE(p25Tx_effectiveNac(&ch, 0x456u + 1u) == 0x456u);
+    REQUIRE(p25Tx_effectiveNac(nullptr, 0u) == 0x293u);
+}
+
+namespace
+{
+
+void buildIdenTsbk(uint8_t out[12], uint8_t op, uint8_t idenId,
+                   uint8_t chanType, uint32_t baseHz, uint32_t spacingHz)
+{
+    std::memset(out, 0, 12u);
+    out[0] = (uint8_t)(0x80u | (op & 0x3Fu));
+    out[1] = 0x00u; /* MFID_STD */
+    out[2] = (uint8_t)(((idenId & 0x0Fu) << 4) | (chanType & 0x0Fu));
+    uint16_t spRaw = (uint16_t)(spacingHz / 125u);
+    out[4] = (uint8_t)((spRaw >> 8) & 0x03u);
+    out[5] = (uint8_t)(spRaw & 0xFFu);
+    uint32_t baseRaw = baseHz / 5u;
+    out[6] = (uint8_t)((baseRaw >> 24) & 0xFFu);
+    out[7] = (uint8_t)((baseRaw >> 16) & 0xFFu);
+    out[8] = (uint8_t)((baseRaw >> 8) & 0xFFu);
+    out[9] = (uint8_t)(baseRaw & 0xFFu);
+}
+
+void buildGrpGrantTsbk(uint8_t out[12], uint8_t opts, uint16_t ch,
+                       uint16_t tgid, uint32_t src)
+{
+    std::memset(out, 0, 12u);
+    out[0] = 0x80u; /* LB=1, OP_GRP_V_CH_GRANT (0x00) */
+    out[1] = 0x00u;
+    out[2] = opts;
+    out[3] = (uint8_t)(ch >> 8);
+    out[4] = (uint8_t)(ch & 0xFFu);
+    out[5] = (uint8_t)(tgid >> 8);
+    out[6] = (uint8_t)(tgid & 0xFFu);
+    out[7] = (uint8_t)((src >> 16) & 0xFFu);
+    out[8] = (uint8_t)((src >> 8) & 0xFFu);
+    out[9] = (uint8_t)(src & 0xFFu);
+}
+
+void buildUuGrantTsbk(uint8_t out[12], uint16_t ch, uint32_t dst, uint32_t src)
+{
+    std::memset(out, 0, 12u);
+    out[0] = (uint8_t)(0x80u | 0x04u); /* OP_UU_V_CH_GRANT */
+    out[1] = 0x00u;
+    out[2] = (uint8_t)(ch >> 8);
+    out[3] = (uint8_t)(ch & 0xFFu);
+    out[4] = (uint8_t)((dst >> 16) & 0xFFu);
+    out[5] = (uint8_t)((dst >> 8) & 0xFFu);
+    out[6] = (uint8_t)(dst & 0xFFu);
+    out[7] = (uint8_t)((src >> 16) & 0xFFu);
+    out[8] = (uint8_t)((src >> 8) & 0xFFu);
+    out[9] = (uint8_t)(src & 0xFFu);
+}
+
+bool allowOnlyTg100(uint16_t tgid, uint8_t *prio, void *)
+{
+    if (tgid == 100u) {
+        if (prio != nullptr)
+            *prio = 4u;
+        return true;
+    }
+    return false;
+}
+
+} /* namespace */
+
+TEST_CASE("P25 trunking resolveChan and lastMiss diagnostics", "[p25][trunk]")
+{
+    struct p25Trunk tr;
+    p25Trunk_init(&tr, 453012500u);
+
+    uint32_t hz = 0u;
+    bool tdma = false;
+
+    /* No IDEN installed -> P25_MISS_NOIDEN */
+    REQUIRE(p25Trunk_resolveChan(&tr, 0x0001u, &hz, &tdma) == P25_MISS_NOIDEN);
+
+    uint8_t tsbk[12];
+    buildGrpGrantTsbk(tsbk, 0x00u, 0x0001u, 100u, 1234u);
+    auto act = p25Trunk_onTsbk(&tr, tsbk, 1000LL);
+    REQUIRE_FALSE(act.retune);
+    REQUIRE(tr.lastMiss.reason == P25_MISS_NOIDEN);
+    REQUIRE(tr.lastMiss.tgid == 100u);
+
+    /* IDEN 0: 453.000 MHz FDMA (in band) */
+    buildIdenTsbk(tsbk, 0x34u, 0u, 0u, 453000000u, 12500u);
+    p25Trunk_onTsbk(&tr, tsbk, 1050LL);
+    /* IDEN 1: 851.000 MHz FDMA (out of C62 band) */
+    buildIdenTsbk(tsbk, 0x3Du, 1u, 0u, 851000000u, 12500u);
+    p25Trunk_onTsbk(&tr, tsbk, 1060LL);
+    /* IDEN 2: 454.000 MHz TDMA 2-slot (chanType=3) */
+    buildIdenTsbk(tsbk, 0x33u, 2u, 3u, 454000000u, 12500u);
+    p25Trunk_onTsbk(&tr, tsbk, 1070LL);
+
+    REQUIRE(p25Trunk_resolveChan(&tr, 0x0002u, &hz, &tdma) == P25_MISS_NONE);
+    REQUIRE(hz == 453025000u);
+    REQUIRE_FALSE(tdma);
+
+    REQUIRE(p25Trunk_resolveChan(&tr, 0x1001u, &hz, &tdma) == P25_MISS_BAND);
+    REQUIRE(hz == 851012500u);
+
+    REQUIRE(p25Trunk_resolveChan(&tr, 0x2004u, &hz, &tdma) == P25_MISS_TDMA);
+    REQUIRE(tdma);
+    REQUIRE(hz == 454025000u);
+
+    /* TDMA grant records P25_MISS_TDMA and logs into P25Status recent */
+    p25Status_reset(453012500u);
+    buildGrpGrantTsbk(tsbk, 0x00u, 0x2004u, 200u, 5555u);
+    act = p25Trunk_onTsbk(&tr, tsbk, 1100LL);
+    REQUIRE_FALSE(act.retune);
+    REQUIRE(tr.lastMiss.reason == P25_MISS_TDMA);
+    p25Status_setTrunk(&tr, 1100LL);
+    struct p25Status st;
+    p25_getStatus(&st);
+    REQUIRE(st.nRecent >= 1u);
+    REQUIRE(st.recent[0].missReason == (uint8_t)P25_MISS_TDMA);
+    REQUIRE(st.recent[0].vcHz == 454025000u);
+
+    /* Follow disabled -> P25_MISS_NOFOLLOW */
+    p25Trunk_setOptions(&tr, false, false);
+    buildGrpGrantTsbk(tsbk, 0x00u, 0x0002u, 100u, 1234u);
+    act = p25Trunk_onTsbk(&tr, tsbk, 1200LL);
+    REQUIRE_FALSE(act.retune);
+    REQUIRE(tr.lastMiss.reason == P25_MISS_NOFOLLOW);
+
+    /* Encrypted grant with showEnc=false -> P25_MISS_ENC */
+    p25Trunk_setOptions(&tr, true, false);
+    buildGrpGrantTsbk(tsbk, 0x40u, 0x0002u, 101u, 1234u);
+    act = p25Trunk_onTsbk(&tr, tsbk, 1300LL);
+    REQUIRE_FALSE(act.retune);
+    REQUIRE(tr.lastMiss.reason == P25_MISS_ENC);
+}
+
+TEST_CASE("P25 trunking tuning knobs: hangMs, emergAny, followUu", "[p25][trunk]")
+{
+    struct p25Trunk tr;
+    p25Trunk_init(&tr, 453012500u);
+    uint8_t tsbk[12];
+    buildIdenTsbk(tsbk, 0x34u, 0u, 0u, 453000000u, 12500u);
+    p25Trunk_onTsbk(&tr, tsbk, 1000LL);
+
+    /* followUu=false blocks UU grants; followUu=true follows them */
+    p25Trunk_setTuning(&tr, 4000u, false, false);
+    buildUuGrantTsbk(tsbk, 0x0002u, 10001u, 10002u);
+    auto act = p25Trunk_onTsbk(&tr, tsbk, 1100LL);
+    REQUIRE_FALSE(act.retune);
+    REQUIRE(tr.lastMiss.reason == P25_MISS_FILTER);
+
+    p25Trunk_setTuning(&tr, 4000u, false, true);
+    act = p25Trunk_onTsbk(&tr, tsbk, 1200LL);
+    REQUIRE(act.retune);
+    REQUIRE(act.toVc);
+    /* Return cleanly via TDU -> custom 4000 ms hangtime armed */
+    act = p25Trunk_onTdu(&tr, 1500LL);
+    REQUIRE(act.retune);
+    p25Trunk_ccReturned(&tr, 1550LL);
+    REQUIRE(tr.hangActive);
+    p25Trunk_tick(&tr, 4000LL); /* 2500 ms after 1500 -> still active */
+    REQUIRE(tr.hangActive);
+    p25Trunk_tick(&tr, 5500LL); /* 4000 ms after 1500 -> expired */
+    REQUIRE_FALSE(tr.hangActive);
+
+    /* emergAny bypasses allow-list and TG hold */
+    p25Trunk_setFilter(&tr, allowOnlyTg100, nullptr, nullptr);
+    p25Trunk_setHoldTg(&tr, 100u);
+    p25Trunk_setTuning(&tr, 2000u, false, true);
+    buildGrpGrantTsbk(tsbk, 0x80u, 0x0003u, 911u, 7777u); /* emergency */
+    act = p25Trunk_onTsbk(&tr, tsbk, 6000LL);
+    REQUIRE_FALSE(act.retune);
+    REQUIRE(tr.lastMiss.reason == P25_MISS_FILTER);
+
+    p25Trunk_setTuning(&tr, 2000u, true, true);
+    act = p25Trunk_onTsbk(&tr, tsbk, 6100LL);
+    REQUIRE(act.retune);
+    REQUIRE(act.toVc);
+    REQUIRE(tr.activeGrant.tgid == 911u);
+    REQUIRE(tr.activeGrant.emergency);
+}
+
+TEST_CASE("P25 trunking voice mismatch, patchMember, and low-quality CC hunt",
+          "[p25][trunk]")
+{
+    struct p25Trunk tr;
+    p25Trunk_init(&tr, 453012500u);
+    const uint32_t ccs[2] = { 453012500u, 453112500u };
+    p25Trunk_setSiteCcs(&tr, ccs, 2u);
+
+    uint8_t tsbk[12];
+    buildIdenTsbk(tsbk, 0x34u, 0u, 0u, 453000000u, 12500u);
+    p25Trunk_onTsbk(&tr, tsbk, 1000LL);
+
+    /* Install Motorola patch: supergroup 900 -> member 100 */
+    uint8_t patch[12] = { 0 };
+    patch[0] = 0x80u;
+    patch[1] = 0x90u;
+    patch[2] = 0x03u; patch[3] = 0x84u; /* sg = 900 */
+    patch[4] = 0x00u; patch[5] = 0x64u; /* member = 100 */
+    p25Trunk_onTsbk(&tr, patch, 1050LL);
+    REQUIRE(p25Trunk_patchMember(&tr, 900u, 1060LL) == 100u);
+    REQUIRE(p25Trunk_patchMember(&tr, 901u, 1060LL) == 0u);
+
+    /* Follow grant for supergroup 900 */
+    buildGrpGrantTsbk(tsbk, 0x00u, 0x0002u, 900u, 4444u);
+    auto act = p25Trunk_onTsbk(&tr, tsbk, 1100LL);
+    REQUIRE(act.retune);
+    REQUIRE(p25Trunk_tgMatchesGrant(&tr, 900u, 1150LL));
+    REQUIRE(p25Trunk_tgMatchesGrant(&tr, 100u, 1150LL));
+    REQUIRE_FALSE(p25Trunk_tgMatchesGrant(&tr, 200u, 1150LL));
+
+    /* Voice mismatch returns to CC immediately without arming hangtime */
+    act = p25Trunk_onVoiceMismatch(&tr, 1200LL);
+    REQUIRE(act.retune);
+    REQUIRE_FALSE(act.toVc);
+    REQUIRE_FALSE(tr.hangActive);
+    p25Trunk_ccReturned(&tr, 1250LL);
+
+    /* Sustained <50% CC quality for >= P25_TRUNK_LOW_QUAL_MS hunts to CC #2 */
+    long long tMs = 2000LL;
+    bool hunted = false;
+    for (int step = 0; step < 30; step++) {
+        /* 1 good TSBK every 500 ms + 5 bad TSBKs -> ~17% quality, CC not lost */
+        p25Trunk_onTsbk(&tr, patch, tMs);
+        for (int b = 0; b < 5; b++)
+            p25Trunk_onTsbkBad(&tr, tMs + 10LL * b);
+        auto tickAct = p25Trunk_tick(&tr, tMs + 100LL);
+        if (tickAct.retune && tickAct.targetHz == 453112500u) {
+            hunted = true;
+            break;
+        }
+        tMs += 500LL;
+    }
+    REQUIRE(hunted);
+}
+
+TEST_CASE("P25 status temporary lockouts and Monitor All flag", "[p25][status]")
+{
+    p25Status_reset(453012500u);
+    p25Status_clearLockouts();
+    p25Status_setFilter(0u, true, false);
+    p25Status_setMonitorAll(false);
+
+    struct p25Call c;
+    std::memset(&c, 0, sizeof(c));
+    c.ids = true;
+    c.group = true;
+    c.tgid = 500u;
+
+    REQUIRE(p25Status_lockoutCount() == 0u);
+    REQUIRE(p25Status_wanted(&c));
+
+    /* Toggle on locks out TG 500 */
+    REQUIRE(p25Status_lockoutToggle(500u));
+    REQUIRE(p25Status_isLockedOut(500u));
+    REQUIRE(p25Status_lockoutCount() == 1u);
+    REQUIRE_FALSE(p25Status_wanted(&c));
+
+    /* Monitor All flag updates filter state */
+    p25Status_setMonitorAll(true);
+    struct p25Filter f;
+    p25Status_getFilter(&f);
+    REQUIRE(f.monitorAll);
+    /* Explicit lockout still suppresses TG 500 */
+    REQUIRE_FALSE(p25Status_wanted(&c));
+
+    /* Toggle off restores TG 500 */
+    REQUIRE_FALSE(p25Status_lockoutToggle(500u));
+    REQUIRE_FALSE(p25Status_isLockedOut(500u));
+    REQUIRE(p25Status_wanted(&c));
+
+    /* Fill beyond P25_MAX_LOCKOUTS: oldest entry (1) is evicted FIFO */
+    for (uint16_t tg = 1u; tg <= (uint16_t)(P25_MAX_LOCKOUTS + 1u); tg++)
+        REQUIRE(p25Status_lockoutToggle(tg));
+    REQUIRE(p25Status_lockoutCount() == P25_MAX_LOCKOUTS);
+    REQUIRE_FALSE(p25Status_isLockedOut(1u));
+    REQUIRE(p25Status_isLockedOut(2u));
+    REQUIRE(p25Status_isLockedOut((uint16_t)(P25_MAX_LOCKOUTS + 1u)));
+
+    p25Status_clearLockouts();
+    p25Status_setMonitorAll(false);
+    REQUIRE(p25Status_lockoutCount() == 0u);
 }
